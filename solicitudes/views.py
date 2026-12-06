@@ -13,7 +13,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import IntegrityError, transaction
-from django.db.models import Count, DecimalField, ExpressionWrapper, F, IntegerField, OuterRef, Q, Subquery, Value, Case, When, Sum
+from django.db.models import Count, DecimalField, Exists, ExpressionWrapper, F, IntegerField, OuterRef, Q, Subquery, Value, Case, When, Sum
 from django.db.models.functions import Cast, Coalesce, Concat, Length, Substr
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -1160,6 +1160,11 @@ def lista_usuarios(request):
         _requiere_admin(request.user)
     usuarios_qs = (
         User.objects.select_related("perfil")
+        .annotate(_solo_lectura_anotado=Exists(
+            User.groups.through.objects.filter(
+                user_id=OuterRef("pk"), group__name="SOLO_LECTURA"
+            )
+        ))
         .all()
         .order_by("first_name", "username")
     )

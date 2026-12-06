@@ -14,6 +14,10 @@ def dinero(valor):
 
 @register.filter
 def etiqueta_rol(user):
+    if hasattr(user, "_solo_lectura_anotado"):
+        if user.is_superuser:
+            return "Administrador"
+        return "Solo lectura" if user._solo_lectura_anotado else "Ejecutivo"
     return {ROL_ADMIN: "Administrador", ROL_SOLO_LECTURA: "Solo lectura"}.get(rol_de_usuario(user), "Ejecutivo")
 
 
