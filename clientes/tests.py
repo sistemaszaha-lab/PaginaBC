@@ -925,7 +925,7 @@ class ClientePaginationTests(TestCase):
         self.assertContains(response, "Utilidad 1: $20,000.00 MXN")
         self.assertContains(response, "Utilidad 2: $0.00 USD")
 
-    def test_listado_muestra_cuentas_por_cobrar_entre_correo_y_telefono(self):
+    def test_listado_muestra_cuentas_por_cobrar_tras_contacto(self):
         Cliente.objects.create(
             nombre="CLIENTE CUENTAS",
             correo="cuentas@example.com",
@@ -935,12 +935,13 @@ class ClientePaginationTests(TestCase):
 
         response = self.client.get(reverse("cliente_lista"))
 
-        self.assertContains(response, "<th>Correo</th>", html=True)
+        self.assertContains(response, "<th>Contacto</th>", html=True)
         self.assertContains(response, "<th>Cuentas por cobrar</th>", html=True)
-        self.assertContains(response, "<th>Teléfono</th>", html=True)
+        self.assertContains(response, "<th>Utilidades</th>", html=True)
         contenido = response.content.decode()
-        self.assertLess(contenido.index("<th>Correo</th>"), contenido.index("<th>Cuentas por cobrar</th>"))
-        self.assertLess(contenido.index("<th>Cuentas por cobrar</th>"), contenido.index("<th>Tel"))
+        self.assertLess(contenido.index("<th>Contacto</th>"), contenido.index("<th>Cuentas por cobrar</th>"))
+        self.assertLess(contenido.index("<th>Cuentas por cobrar</th>"), contenido.index("<th>Utilidades</th>"))
+        self.assertContains(response, "cuentas@example.com")
         self.assertContains(response, "Factura 123")
 
     def test_busqueda_incluye_cuentas_por_cobrar(self):

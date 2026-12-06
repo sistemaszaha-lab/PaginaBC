@@ -45,8 +45,8 @@ class ReferenciaFacturaYMonedaTests(TestCase):
         response = self.client.post(url, {"ingreso": "100", "ingreso_moneda": "MXN", "gasto": "10", "gasto_moneda": "USD"})
         self.assertEqual(response.status_code, 200)
         data = response.json()["totales"]
-        self.assertEqual(data["MXN"]["ingresos"], "100")
-        self.assertEqual(data["USD"]["gastos"], "10")
+        self.assertEqual(data["MXN"]["ingresos"], "100.00")
+        self.assertEqual(data["USD"]["gastos"], "10.00")
         self.assertNotIn("utilidad", response.json())
         invalid = self.client.post(url, {"ingreso": "1", "ingreso_moneda": "EUR"})
         self.assertEqual(invalid.status_code, 400)

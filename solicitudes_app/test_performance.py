@@ -260,8 +260,9 @@ class BaseStaticAssetsTests(SimpleTestCase):
 
     def test_assets_no_contienen_sintaxis_django_o_datos_dinamicos(self):
         combined = self.theme_js + self.base_js
-        for forbidden in ("{%", "{{", "csrfmiddlewaretoken"):
+        for forbidden in ("{%", "{{"):
             self.assertNotIn(forbidden, combined)
+        self.assertIn('input[name="csrfmiddlewaretoken"]', combined)
         self.assertEqual(
             self.base_js.count('toggleBtn.addEventListener("click"'),
             1,
@@ -307,8 +308,10 @@ class BaseAssetsRouteCompatibilityTests(TestCase):
         )
         for path in paths:
             with self.subTest(path=path):
-                response = self.client.get(path)
+                response = self.client.get(path, follow=path == "/cotizaciones/")
                 self.assertEqual(response.status_code, 200)
+                if path == "/cotizaciones/":
+                    self.assertEqual(response.redirect_chain, [("/solicitudes/#cotizaciones-ref", 302)])
                 self.assertContains(response, "/static/css/base.css")
                 self.assertContains(response, "/static/js/base-theme.js")
                 self.assertContains(response, "/static/js/base.js")
@@ -374,8 +377,10 @@ class BaseAssetsRouteCompatibilityTests(TestCase):
             "/incidencias/",
         ):
             with self.subTest(path=path):
-                response = self.client.get(path)
+                response = self.client.get(path, follow=path == "/cotizaciones/")
                 self.assertEqual(response.status_code, 200)
+                if path == "/cotizaciones/":
+                    self.assertEqual(response.redirect_chain, [("/solicitudes/#cotizaciones-ref", 302)])
                 self.assertContains(response, "/static/css/base.css")
                 self.assertContains(response, "/static/js/base.js")
 

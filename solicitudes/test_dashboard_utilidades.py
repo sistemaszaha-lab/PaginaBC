@@ -31,7 +31,7 @@ class InicioDashboardUtilidadesTests(TestCase):
             labels,
             ["CLIENTE B", "CLIENTE C", "CLIENTE A", "CLIENTE D", "CLIENTE E", "CLIENTE F"],
         )
-        self.assertEqual(data, ["4000", "2000", "200", "50", "40", "30"])
+        self.assertEqual(data, ["4000.00", "2000.00", "200.00", "50.00", "40.00", "30.00"])
 
     def test_dashboard_entrega_dataset_completo_y_selectores_independientes(self):
         for indice in range(21):
@@ -69,4 +69,4 @@ class InicioDashboardUtilidadesTests(TestCase):
             json.loads(response.context["clientes_utilidades_labels"]),
             json.loads(response.context["clientes_utilidades_data"]),
         ))
-        self.assertEqual(datos[cliente.nombre], "150")
+        self.assertEqual(datos[cliente.nombre], "150.00")
