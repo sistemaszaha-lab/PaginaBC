@@ -2,6 +2,7 @@
   class="operaciones-column card border-0 shadow-sm flex-shrink-0"
   data-operaciones-column="1"
   data-columna-id="{{ columna.columna_id|default:columna.id }}"
+  data-movimientos-version="{{ columna.movimientos_version }}"
   data-columna-codigo="{{ columna.codigo|default:columna.estado }}"
   data-columna-nombre="{{ columna.nombre|default:columna.titulo }}"
   {% if columna.columna_id %}

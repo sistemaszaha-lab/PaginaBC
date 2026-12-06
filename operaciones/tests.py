@@ -919,6 +919,11 @@ class OperacionesGarantiaConcurrencyTests(TransactionTestCase):
     def test_dos_transacciones_concurrentes_crean_una_sola_garantia(self):
         from garantias.services import enviar_operacion_a_garantias
 
+        GarantiaColumna.objects.get_or_create(
+            codigo=Garantia.Estado.SOLICITUD_NAVIERA,
+            defaults={"nombre": "Solicitud naviera", "orden": 1},
+        )
+
         User = get_user_model()
         usuario = User.objects.create_user(username="concurrent", password="pass")
         operacion = Operacion.objects.create(
@@ -1502,6 +1507,16 @@ class OperacionesInlineCreateTests(TestCase):
         reorder_response = self.client.post(
             reverse("operaciones:columna_reordenar"),
             {"columnas[]": nuevo_orden},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(reorder_response.status_code, 403)
+        administrador = get_user_model().objects.create_superuser(
+            username="inline_admin", email="admin@example.invalid", password="pass")
+        self.client.force_login(administrador)
+        from .views import _version_columnas
+        reorder_response = self.client.post(
+            reverse("operaciones:columna_reordenar"),
+            {"columnas[]": nuevo_orden, "version": _version_columnas(columnas)},
             HTTP_X_REQUESTED_WITH="XMLHttpRequest",
         )
         self.assertEqual(reorder_response.status_code, 200)

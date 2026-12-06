@@ -1,5 +1,6 @@
 import json
 import logging
+import hashlib
 from datetime import date
 
 from django.contrib import messages
@@ -7,7 +8,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.db.models import Count, F, Prefetch, Q, Window
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.db.models.functions import RowNumber
 from django.http import JsonResponse
 from django.middleware.csrf import get_token
@@ -50,6 +51,7 @@ from .models import (
     OperacionEtiqueta,
     OperacionOpcion,
 )
+from .audit import rechazo
 from solicitudes.models import Referencia
 from solicitudes_app.trash import enviar_a_papelera
 from .services import (
@@ -94,6 +96,23 @@ def _columnas_activas_queryset():
 
 def _es_admin_operaciones(user):
     return bool(user and user.is_authenticated and (user.is_superuser or user.is_staff or user.groups.filter(name__iexact="admin").exists()))
+
+
+def _puede_ordenar_columnas_globalmente(user):
+    return bool(user and user.is_authenticated and not es_solo_lectura(user)
+                and user.has_perm("operaciones.change_operacioncolumna"))
+
+
+def _version_columnas(columnas):
+    datos = ",".join(f"{columna.pk}:{columna.orden}" for columna in columnas)
+    return hashlib.sha256(datos.encode()).hexdigest()
+
+
+def _bloquear_catalogo_columnas():
+    # Bloquea también nuevas filas mientras se valida el orden global.
+    if connection.vendor == "postgresql":
+        with connection.cursor() as cursor:
+            cursor.execute("LOCK TABLE operaciones_operacioncolumna IN SHARE ROW EXCLUSIVE MODE")
 
 def _puede_ver_columna(user, columna):
     # La administración de una columna no concede acceso a su contenido.
@@ -176,6 +195,7 @@ def _column_context(*, columna: OperacionColumna, items, count: int, loaded: int
         "items": items,
         "count": count,
         "loaded": loaded,
+        "movimientos_version": columna.movimientos_version,
         "has_more": False,
         "remaining": 0,
         "load_url": "",
@@ -281,7 +301,8 @@ def _puede_solicitar_anticipo_en_tarjeta(usuario, operacion, permisos):
 def _columnas_kanban(usuario_filtro=None, *, usuario_autenticado):
     columnas = [
         c for c in _columnas_activas()
-        if usuario_filtro is None or _puede_ver_columna(usuario_filtro, c)
+        if _puede_ver_columna(usuario_autenticado, c)
+        and (usuario_filtro is None or _puede_ver_columna(usuario_filtro, c))
     ]
     operaciones = list(
         _board_queryset(usuario_filtro)
@@ -343,22 +364,33 @@ def _puede_modificar_operacion(user, operacion):
     """Retorna True si el usuario tiene permiso para modificar la operacion.
 
     Reglas (en orden de prioridad):
-    - Superusuario o staff de Django → acceso total.
+    - Superusuario → acceso total.
     - Miembro del grupo 'admin' o 'ejecutivo' → acceso total.
     - Creador de la operación → acceso.
     - Usuario asignado a la operación → acceso.
     """
     if not user.is_authenticated:
         return False
-    if user.is_superuser or user.is_staff:
+    if operacion.columna_id and not _puede_ver_columna(user, operacion.columna):
+        return False
+    if user.is_superuser:
         return True
-    # Acceso por grupo de Django (case-insensitive para 'admin' y 'ejecutivo')
-    if user.groups.filter(name__icontains="admin").exists() or \
-       user.groups.filter(name__icontains="ejecutivo").exists():
+    # Los nombres de grupo deben coincidir exactamente.
+    if user.groups.filter(name__iexact="admin").exists() or \
+       user.groups.filter(name__iexact="ejecutivo").exists():
         return True
     if operacion.creado_por_id == user.id:
         return True
     return operacion.asignados.filter(id=user.id).exists()
+
+
+def _puede_ver_operacion(user, operacion):
+    if not user.is_authenticated:
+        return False
+    columna = operacion.columna or _buscar_columna_activa_por_codigo(operacion.estado)
+    if columna and not _puede_ver_columna(user, columna):
+        return False
+    return puede_ver_todo(user) or operacion.creado_por_id == user.pk or operacion.asignados.filter(pk=user.pk).exists()
 
 
 def _puede_mover_operacion(user):
@@ -764,6 +796,8 @@ def panel_operaciones(request):
         # selection and is never a permission restriction.
         usuario_filtro = None if es_solo_lectura(request.user) else request.user
     columnas = _columnas_kanban(usuario_filtro, usuario_autenticado=request.user)
+    todas = _columnas_activas()
+    puede_ordenar = _puede_ordenar_columnas_globalmente(request.user)
 
     return render(request, "operaciones/panel_operaciones.html", {
         "columnas": columnas,
@@ -780,7 +814,9 @@ def panel_operaciones(request):
             "inlineFormUrl": reverse("operaciones:formulario_operacion_inline"),
             "boardUrl": reverse("operaciones:tablero_partial"),
             "columnCreateUrl": reverse("operaciones:columna_crear"),
-            "columnReorderUrl": reverse("operaciones:columna_reordenar"),
+            "columnReorderUrl": reverse("operaciones:columna_reordenar") if puede_ordenar else "",
+            "canReorderColumns": puede_ordenar,
+            "columnOrderVersion": _version_columnas(todas),
         },
     })
 
@@ -811,6 +847,8 @@ def crear_operacion(request):
     columna_inicial = _estado_inicial_operacion()
     if columna_inicial is None:
         raise PermissionDenied("No hay columnas disponibles en operaciones.")
+    if not _puede_ver_columna(request.user, columna_inicial):
+        raise PermissionDenied("No tienes acceso a la columna inicial.")
     if request.method == "POST":
         form = OperacionForm(request.POST, require_assigned=True)
         archivos_form = OperacionArchivosForm(request.POST, request.FILES)
@@ -863,6 +901,9 @@ def crear_operacion(request):
 @login_required
 def enviar_referencia_a_operaciones(request, pk):
     referencia = get_object_or_404(Referencia.objects.filter(eliminado_en__isnull=True), pk=pk)
+    columna_pickup = _buscar_columna_activa_por_codigo(Operacion.Estado.COORDINAR_PICKUP)
+    if columna_pickup is None or not _puede_ver_columna(request.user, columna_pickup):
+        raise PermissionDenied("No tienes acceso a la columna de destino.")
     # La vista ya estÃ¡ protegida por login_required. La creaciÃ³n manual de
     # Operaciones admite a cualquier usuario autenticado, por lo que la
     # conversiÃ³n mantiene la misma regla para administradores y ejecutivos.
@@ -880,9 +921,7 @@ def enviar_referencia_a_operaciones(request, pk):
                     operacion = form.save(commit=False)
                     operacion.creado_por = request.user
                     operacion.referencia_origen = referencia
-                    operacion.columna = _buscar_columna_activa_por_codigo(
-                        Operacion.Estado.COORDINAR_PICKUP
-                    )
+                    operacion.columna = columna_pickup
                     # El estado se impone en el servidor para que un POST
                     # manipulado no pueda sacar la conversiÃ³n de Pick up.
                     operacion.estado = Operacion.Estado.COORDINAR_PICKUP
@@ -923,6 +962,8 @@ def formulario_operacion_inline(request):
             {"ok": False, "error": "No hay columnas disponibles."},
             status=400,
         )
+    if not _puede_ver_columna(request.user, columna):
+        raise PermissionDenied("No tienes acceso a la columna inicial.")
     return render(
         request,
         "operaciones/_inline_create_form.html",
@@ -955,6 +996,9 @@ def crear_operacion_inline(request):
             errors={"estado": [{"message": "Estado invalido.", "code": "invalid"}]},
             status=400,
         )
+    if not _puede_ver_columna(request.user, columna):
+        rechazo(request, "columna", columna.pk, "permiso_crear_operacion")
+        return _json_error("FORBIDDEN_COLUMN", message="No tienes acceso a esta columna.", status=403)
     columna_permitida = _columna_manual_permitida()
     if (
         columna_permitida is None
@@ -1074,7 +1118,8 @@ def editar_operacion_rapida(request, operacion_id):
             status=400,
         )
 
-    operacion = form.save()
+    with transaction.atomic():
+        operacion = form.save()
     return JsonResponse(
         {
             "ok": True,
@@ -1087,13 +1132,20 @@ def editar_operacion_rapida(request, operacion_id):
 @login_required
 def detalle_operacion(request, operacion_id):
     operacion = get_object_or_404(_operacion_queryset(), id=operacion_id)
+    if not _puede_ver_operacion(request.user, operacion):
+        raise PermissionDenied("No tienes acceso a esta operación.")
     return JsonResponse({"html": _render_detail_html(request, operacion)})
 
 
 @login_required
 def detalle_operacion_modal(request, operacion_id):
     operacion = get_object_or_404(_operacion_queryset(), id=operacion_id)
+    if not _puede_ver_operacion(request.user, operacion):
+        raise PermissionDenied("No tienes acceso a esta operación.")
     if request.method == "POST":
+        if not _puede_modificar_operacion(request.user, operacion):
+            rechazo(request, "operacion", operacion_id, "permiso_editar_modal")
+            raise PermissionDenied("No tienes permisos para modificar esta operación.")
         form = OperacionEditarForm(request.POST, request.FILES, instance=operacion)
         _preservar_campos_no_enviados(
             form,
@@ -1108,9 +1160,10 @@ def detalle_operacion_modal(request, operacion_id):
             "opciones",
         )
         if form.is_valid():
-            obj = form.save(commit=False)
-            obj.save()
-            form.save_m2m()
+            with transaction.atomic():
+                obj = form.save(commit=False)
+                obj.save()
+                form.save_m2m()
 
             if _es_ajax(request):
                 return JsonResponse({
@@ -1150,9 +1203,10 @@ def editar_operacion(request, operacion_id):
     )
 
     if form.is_valid():
-        obj = form.save(commit=False)
-        obj.save()
-        form.save_m2m()
+        with transaction.atomic():
+            obj = form.save(commit=False)
+            obj.save()
+            form.save_m2m()
 
         operacion.refresh_from_db()
 
@@ -1677,6 +1731,7 @@ def columna_crear(request):
             status=400,
         )
     with transaction.atomic():
+        _bloquear_catalogo_columnas()
         columna = form.save(commit=False)
         columna.codigo = _generar_codigo_columna(columna.nombre)
         columna.orden = _siguiente_orden_columna()
@@ -1722,7 +1777,8 @@ def columna_editar(request, pk):
             {"ok": False, "errors": form.errors.get_json_data(escape_html=True)},
             status=400,
         )
-    form.save()
+    with transaction.atomic():
+        form.save()
     return JsonResponse(
         {
             "ok": True,
@@ -1738,6 +1794,9 @@ def columna_editar(request, pk):
 @login_required
 @require_POST
 def columna_reordenar(request):
+    if not _puede_ordenar_columnas_globalmente(request.user):
+        rechazo(request, "columna", 0, "permiso_reordenar")
+        return JsonResponse({"ok": False, "error": "No tienes permisos."}, status=403)
     if not _es_ajax(request):
         return JsonResponse({"ok": False, "error": "Solicitud invalida."}, status=400)
     raw_ids = request.POST.getlist("columnas[]") or request.POST.getlist("columnas")
@@ -1748,13 +1807,36 @@ def columna_reordenar(request):
     ids = [int(value) for value in raw_ids]
     if len(ids) != len(set(ids)):
         return JsonResponse({"ok": False, "error": "IDs duplicados."}, status=400)
-    columnas = list(OperacionColumna.objects.filter(pk__in=ids, activa=True))
-    if len(columnas) != len(ids):
-        return JsonResponse({"ok": False, "error": "Columna no encontrada."}, status=400)
     with transaction.atomic():
-        for orden, columna_id in enumerate(ids, start=1):
-            OperacionColumna.objects.filter(pk=columna_id).update(orden=orden)
-    return JsonResponse({"ok": True})
+        _bloquear_catalogo_columnas()
+        columnas = list(OperacionColumna.objects.select_for_update().filter(activa=True).order_by("id"))
+        actual = sorted(columnas, key=lambda c: (c.orden, c.pk))
+        visibles = {c.pk for c in actual if _puede_ver_columna(request.user, c)}
+        if set(ids) != visibles:
+            return JsonResponse({"ok": False, "error": "Se requiere el orden visible completo."}, status=400)
+        nuevos_visibles = iter(ids)
+        orden_completo = [next(nuevos_visibles) if c.pk in visibles else c.pk for c in actual]
+        version = _version_columnas(actual)
+        if request.POST.get("version") != version:
+            transaction.set_rollback(True)
+            # El rechazo se registra después de salir de la transacción.
+            conflict = True
+        else:
+            conflict = False
+            # El mismo orden no provoca escrituras, incluso si hay huecos.
+            if orden_completo != [c.pk for c in actual] or [c.orden for c in actual] != list(range(1, len(actual) + 1)):
+                por_id = {c.pk: c for c in columnas}
+                for orden, columna_id in enumerate(orden_completo, start=1):
+                    columna = por_id[columna_id]
+                    if columna.orden != orden:
+                        columna.orden = orden
+                        columna._audit_tipo = "reordenar"
+                        columna.save(update_fields=["orden"])
+            version = _version_columnas(sorted(columnas, key=lambda c: (c.orden, c.pk)))
+    if conflict:
+        rechazo(request, "columna", 0, "conflicto_reordenar")
+        return JsonResponse({"ok": False, "error": "El tablero cambió; recárgalo."}, status=409)
+    return JsonResponse({"ok": True, "version": version})
 
 
 @login_required
@@ -1764,6 +1846,7 @@ def columna_eliminar(request, pk):
         return JsonResponse({"ok": False, "error": "Solicitud invalida."}, status=400)
     columna = get_object_or_404(OperacionColumna, pk=pk, activa=True)
     if not _puede_administrar_columna(request.user, columna):
+        rechazo(request, "columna", pk, "permiso_eliminar")
         raise PermissionDenied("No tienes permisos para eliminar esta columna.")
     if _es_columna_base(columna):
         return JsonResponse(
@@ -1801,10 +1884,14 @@ def columna_eliminar(request, pk):
                 status=400,
             )
         destino = get_object_or_404(OperacionColumna, pk=int(destino_id), activa=True)
+        if not _puede_ver_columna(request.user, destino):
+            rechazo(request, "columna", pk, "permiso_columna_destino")
+            return JsonResponse({"ok": False, "error": "No tienes acceso a la columna destino."}, status=403)
     else:
         destino = None
     try:
         with transaction.atomic():
+            _bloquear_catalogo_columnas()
             if destino is not None:
                 for operacion in operaciones_qs:
                     operacion.columna = destino
@@ -1828,13 +1915,11 @@ def columna_eliminar(request, pk):
                             return JsonResponse({"ok": False, "error": str(exc)}, status=400)
             columna.activa = False
             columna.save(update_fields=["activa", "fecha_actualizacion"])
-            for orden, columna_id in enumerate(
-                OperacionColumna.objects.filter(activa=True)
-                .order_by("orden", "id")
-                .values_list("pk", flat=True),
-                start=1,
-            ):
-                OperacionColumna.objects.filter(pk=columna_id).update(orden=orden)
+            for orden, otra in enumerate(OperacionColumna.objects.filter(activa=True).order_by("orden", "id"), start=1):
+                if otra.orden != orden:
+                    otra.orden = orden
+                    otra._audit_tipo = "reordenar_indirecto"
+                    otra.save(update_fields=["orden"])
     except ValueError as exc:
         logger.warning(
             "No se pudo reasignar operaciones al eliminar columna %s: %s",
@@ -2028,94 +2113,151 @@ def solicitar_factura_anticipo(request, operacion_id):
 def mover_operacion(request, operacion_id):
     operacion = get_object_or_404(_operacion_queryset(), id=operacion_id)
     if not _puede_modificar_operacion(request.user, operacion):
+        rechazo(request, "operacion", operacion_id, "permiso_mover")
         return JsonResponse({"ok": False, "status": "error", "error": "No tienes permisos."}, status=403)
-
     estado = request.POST.get("estado")
-    columna_id = request.POST.get("columna_id")
-    posicion_str = request.POST.get("posicion")
-
-    if not estado:
-        return JsonResponse({"ok": False, "status": "error", "error": "Estado requerido."}, status=400)
-
-    columna_obj = _buscar_columna_activa_por_codigo(estado)
-    if not columna_obj:
-        return JsonResponse({"ok": False, "status": "error", "error": "Estado invalido."}, status=400)
-    if not _puede_ver_columna(request.user, columna_obj):
+    destino = _buscar_columna_activa_por_codigo(estado) if estado else None
+    if not destino:
+        return JsonResponse({"ok": False, "status": "error", "error": "Estado inválido."}, status=400)
+    if request.POST.get("columna_id") and request.POST["columna_id"] != str(destino.pk):
+        return JsonResponse({"ok": False, "status": "error", "error": "Columna y estado no coinciden."}, status=400)
+    if not _puede_ver_columna(request.user, destino):
+        rechazo(request, "operacion", operacion_id, "permiso_columna_destino")
         return JsonResponse({"ok": False, "status": "error", "error": "No tienes acceso a la columna destino."}, status=403)
+    if operacion.columna and not _puede_ver_columna(request.user, operacion.columna):
+        rechazo(request, "operacion", operacion_id, "permiso_columna_origen")
+        return JsonResponse({"ok": False, "status": "error", "error": "No tienes acceso a la columna origen."}, status=403)
 
-    posicion = 0
-    if posicion_str and posicion_str.isdigit():
-        posicion = int(posicion_str)
+    # El índice visual del navegador nunca se acepta como posición global.
+    if "posicion" in request.POST:
+        return JsonResponse({"ok": False, "error": "Usa identificadores de tarjetas vecinas."}, status=400)
+    def id_opcional(nombre):
+        valor = request.POST.get(nombre, "")
+        if not valor:
+            return None
+        if not valor.isdigit() or int(valor) <= 0:
+            raise ValueError(nombre)
+        return int(valor)
+    try:
+        anterior_id = id_opcional("anterior_id")
+        siguiente_id = id_opcional("siguiente_id")
+    except ValueError:
+        return JsonResponse({"ok": False, "error": "Vecino inválido."}, status=400)
+    if operacion_id in (anterior_id, siguiente_id) or (anterior_id and anterior_id == siguiente_id):
+        return JsonResponse({"ok": False, "error": "Vecinos inválidos."}, status=400)
+    if (not anterior_id and not siguiente_id and not request.POST.get("origen_version")
+            and operacion.columna_id == destino.pk):
+        return JsonResponse({"ok": True, "status": "ok", "id": operacion_id,
+                             "estado": destino.codigo, "estado_label": destino.nombre,
+                             "columna_id": destino.pk, "columna_codigo": destino.codigo,
+                             "cuenta_gastos_creada": False, "cuenta_gastos_id": None,
+                             "cuenta_gastos_flete_creada": False, "cuenta_gastos_flete_id": None,
+                             "garantia_creada": False, "garantia_id": None})
 
+    conflicto = False
     with transaction.atomic():
-        from cuenta_gastos.models import CuentaGastos
-        antes_existia = CuentaGastos.objects.filter(operacion_origen=operacion).exists()
-        cuenta_flete_obj = None
-        cuenta_flete_creada = False
-
-        cambia_columna = operacion.columna_id != columna_obj.pk
-        operacion.estado = estado
-        operacion.columna = columna_obj
-        operacion.posicion = posicion
-        operacion.save(update_fields=["estado", "columna", "posicion"])
-        try:
-            crear_cuenta_gastos_desde_operacion_si_corresponde(
-                operacion,
-                creado_por=request.user,
-            )
-            if cambia_columna:
-                cuenta_flete_obj, cuenta_flete_creada = crear_copia_flete_desde_operacion(
-                    operacion, creado_por=request.user
-                )
-        except (CuentaGastosTransferError, CuentaGastosFleteTransferError) as exc:
+        ids_columna = sorted({pk for pk in (operacion.columna_id, destino.pk) if pk})
+        columnas = {c.pk: c for c in OperacionColumna.objects.select_for_update().filter(pk__in=ids_columna).order_by("pk")}
+        bloqueadas = {o.pk: o for o in Operacion.objects.select_for_update().filter(
+            eliminado_en__isnull=True).filter(Q(columna_id__in=ids_columna) |
+            Q(columna__isnull=True, estado__in=[c.codigo for c in columnas.values()])).order_by("pk")}
+        actual = bloqueadas.get(operacion_id)
+        origen = columnas.get(actual.columna_id) if actual else None
+        if not actual or not _puede_modificar_operacion(request.user, actual):
+            conflicto = True
+        elif request.POST.get("origen_estado") and request.POST["origen_estado"] != actual.estado:
+            conflicto = True
+        elif request.POST.get("origen_columna_id") and request.POST["origen_columna_id"] != str(actual.columna_id or ""):
+            conflicto = True
+        elif request.POST.get("origen_version") and origen and request.POST["origen_version"] != str(origen.movimientos_version):
+            conflicto = True
+        elif request.POST.get("destino_version") and request.POST["destino_version"] != str(columnas[destino.pk].movimientos_version):
+            conflicto = True
+        if conflicto:
             transaction.set_rollback(True)
-            return JsonResponse({"ok": False, "error": str(exc)}, status=400)
-        garantia_creada = False
-        garantia_obj = None
-        operaciones = list(
-            _operacion_queryset().filter(
-                Q(columna=columna_obj) | Q(columna__isnull=True, estado=columna_obj.codigo)
-            ).exclude(id=operacion.id).order_by("posicion", "-fecha_creacion", "-id")
-        )
-
-        if posicion >= len(operaciones):
-            operaciones.append(operacion)
         else:
-            operaciones.insert(posicion, operacion)
-
-        operaciones_a_actualizar = []
-        for idx, op in enumerate(operaciones):
-            if op.posicion != idx:
-                op.posicion = idx
-                if op.id != operacion.id:
-                    operaciones_a_actualizar.append(op)
-
-        if operaciones_a_actualizar:
-            Operacion.objects.bulk_update(operaciones_a_actualizar, ["posicion"])
-
-        # La creación idempotente es manejada en gran parte por el post_save signal
-        # de Operacion, pero corregimos creado_por al usuario que hizo el drag&drop.
-        cuenta_gastos_obj = CuentaGastos.objects.filter(operacion_origen=operacion).first()
-        cuenta_gastos_creada = bool(cuenta_gastos_obj is not None and not antes_existia)
-        
-        if cuenta_gastos_obj and cuenta_gastos_creada:
-            if cuenta_gastos_obj.creado_por != request.user:
-                cuenta_gastos_obj.creado_por = request.user
-                cuenta_gastos_obj.save(update_fields=["creado_por"])
-
-    return JsonResponse({
-        "ok": True,
-        "status": "ok",
-        "id": operacion.id,
-        "estado": operacion.estado,
-        "estado_label": columna_obj.nombre,
-        "columna_id": columna_obj.pk,
-        "columna_codigo": columna_obj.codigo,
-        "cuenta_gastos_creada": cuenta_gastos_creada,
-        "cuenta_gastos_id": cuenta_gastos_obj.pk if cuenta_gastos_obj else None,
-        "cuenta_gastos_flete_creada": cuenta_flete_creada,
-        "cuenta_gastos_flete_id": cuenta_flete_obj.pk if cuenta_flete_obj else None,
-        "garantia_creada": garantia_creada,
-        "garantia_id": garantia_obj.pk if garantia_obj else None,
-    })
+            destino = columnas[destino.pk]
+            lista = sorted((o for o in bloqueadas.values() if o.columna_id == destino.pk or
+                           (o.columna_id is None and o.estado == destino.codigo)),
+                          key=lambda o: (o.posicion, -o.fecha_creacion.timestamp(), -o.pk))
+            orden_original = [o.pk for o in lista]
+            lista = [o for o in lista if o.pk != operacion_id]
+            ids = [o.pk for o in lista]
+            if (anterior_id and anterior_id not in ids) or (siguiente_id and siguiente_id not in ids):
+                conflicto = True
+            elif anterior_id and siguiente_id and ids.index(anterior_id) >= ids.index(siguiente_id):
+                conflicto = True
+            if conflicto:
+                transaction.set_rollback(True)
+            else:
+                indice = ids.index(anterior_id) + 1 if anterior_id else (ids.index(siguiente_id) if siguiente_id else (ids.index(operacion_id) if operacion_id in ids else len(ids)))
+                lista.insert(indice, actual)
+                cambio_real = actual.columna_id != destino.pk or [o.pk for o in lista] != orden_original
+                if cambio_real:
+                    from cuenta_gastos.models import CuentaGastos
+                    antes_existia = CuentaGastos.objects.filter(operacion_origen=actual).exists()
+                    cambia_columna = actual.columna_id != destino.pk
+                    cuenta_flete_obj = None
+                    cuenta_flete_creada = False
+                    posiciones_nuevas = {}
+                    if not cambia_columna and len({o.posicion for o in lista}) == len(lista):
+                        posiciones_previas = [bloqueadas[pk].posicion for pk in orden_original]
+                        posiciones_nuevas = {op.pk: posiciones_previas[i] for i, op in enumerate(lista)}
+                    else:
+                        existentes = [op for op in lista if op.pk != actual.pk]
+                        if len({op.posicion for op in existentes}) == len(existentes):
+                            if indice == len(existentes):
+                                posiciones_nuevas[actual.pk] = existentes[-1].posicion + 1 if existentes else 0
+                            elif indice == 0 and existentes[0].posicion > 0:
+                                posiciones_nuevas[actual.pk] = existentes[0].posicion - 1
+                            elif indice > 0 and existentes[indice].posicion - existentes[indice - 1].posicion > 1:
+                                posiciones_nuevas[actual.pk] = existentes[indice - 1].posicion + 1
+                            else:
+                                posiciones_nuevas[actual.pk] = existentes[indice].posicion
+                                for op in existentes[indice:]:
+                                    posiciones_nuevas[op.pk] = op.posicion + 1
+                        else:
+                            # Datos heredados ambiguos: conservar el orden estable y normalizar.
+                            posiciones_nuevas = {op.pk: i for i, op in enumerate(lista)}
+                    for op in lista:
+                        nueva_posicion = posiciones_nuevas.get(op.pk, op.posicion)
+                        if op.posicion != nueva_posicion or (op.pk == actual.pk and cambia_columna):
+                            op.posicion = nueva_posicion
+                            op._audit_tipo = "mover" if op.pk == actual.pk else "desplazamiento"
+                            if op.pk == actual.pk:
+                                op.estado, op.columna = destino.codigo, destino
+                                op.save(update_fields=["estado", "columna", "posicion"])
+                            else:
+                                op.save(update_fields=["posicion"])
+                    try:
+                        crear_cuenta_gastos_desde_operacion_si_corresponde(actual, creado_por=request.user)
+                        if cambia_columna:
+                            cuenta_flete_obj, cuenta_flete_creada = crear_copia_flete_desde_operacion(actual, creado_por=request.user)
+                    except (CuentaGastosTransferError, CuentaGastosFleteTransferError) as exc:
+                        transaction.set_rollback(True)
+                        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+                    for columna in columnas.values():
+                        columna.movimientos_version += 1
+                        columna.save(update_fields=["movimientos_version"])
+                    cuenta_gastos_obj = CuentaGastos.objects.filter(operacion_origen=actual).first()
+                    cuenta_gastos_creada = bool(cuenta_gastos_obj and not antes_existia)
+                    if cuenta_gastos_creada and cuenta_gastos_obj.creado_por_id != request.user.pk:
+                        cuenta_gastos_obj.creado_por = request.user
+                        cuenta_gastos_obj.save(update_fields=["creado_por"])
+                else:
+                    cuenta_gastos_obj = None
+                    cuenta_gastos_creada = False
+                    cuenta_flete_obj = None
+                    cuenta_flete_creada = False
+    if conflicto:
+        rechazo(request, "operacion", operacion_id, "conflicto_mover")
+        return JsonResponse({"ok": False, "error": "El tablero cambió; recárgalo."}, status=409)
+    return JsonResponse({"ok": True, "status": "ok", "id": operacion_id,
+                         "estado": destino.codigo, "estado_label": destino.nombre,
+                         "columna_id": destino.pk, "columna_codigo": destino.codigo,
+                         "cuenta_gastos_creada": cuenta_gastos_creada,
+                         "cuenta_gastos_id": cuenta_gastos_obj.pk if cuenta_gastos_obj else None,
+                         "cuenta_gastos_flete_creada": cuenta_flete_creada,
+                         "cuenta_gastos_flete_id": cuenta_flete_obj.pk if cuenta_flete_obj else None,
+                         "garantia_creada": False, "garantia_id": None})
 

@@ -18,7 +18,11 @@ class MigracionColumnasTests(TestCase):
         self.historicos = MigrationLoader(connection).project_state([
             ('cuenta_gastos', '0013_cuentagastos_vobo_angie_origen'),
         ]).apps
-        self.schema = SimpleNamespace(connection=connection)
+        self.schema = SimpleNamespace(
+            connection=connection,
+            quote_name=connection.ops.quote_name,
+            execute=lambda sql: connection.cursor().execute(sql),
+        )
         OperacionColumna.objects.filter(codigo='FACTURA_FLETES_1').delete()
         CuentaGastosColumna.objects.filter(codigo__in=['FACTURA_FLETES_1', 'SOLICITUDES_GEO_1']).delete()
 

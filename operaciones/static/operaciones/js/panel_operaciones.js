@@ -37,6 +37,8 @@
     const boardUrl = config.boardUrl || '';
     const columnCreateUrl = config.columnCreateUrl || '';
     const columnReorderUrl = config.columnReorderUrl || '';
+    let columnOrderVersion = config.columnOrderVersion || '';
+    let boardMutationPending = false;
     const inlineHost = document.querySelector('[data-operacion-inline-host="1"]');
     const inlineContainer = document.querySelector('[data-operacion-inline-container="1"]');
     const inlineFormSlot = inlineContainer?.querySelector('[data-operacion-inline-form-slot="1"]');
@@ -324,7 +326,7 @@
         return Promise.resolve(false);
       }
 
-      if (isCardBusy(card)) {
+      if (isCardBusy(card) || boardMutationPending) {
         restoreCardPosition(card, originColumn, originIndex);
         syncCardStateUI(card, previousState, previousLabel);
         syncColumnUI(originColumn, targetColumn);
@@ -349,18 +351,31 @@
       formData.append('estado', targetState);
       const targetColumnId = targetColumn?.dataset.columnaId || '';
       if (targetColumnId) formData.append('columna_id', targetColumnId);
-      if (targetIndex !== undefined) formData.append('posicion', targetIndex);
+      formData.append('origen_estado', previousState);
+      formData.append('origen_columna_id', originColumn.dataset.columnaId || '');
+      formData.append('origen_version', originColumn.closest('[data-operaciones-column="1"]')?.dataset.movimientosVersion || '');
+      formData.append('destino_version', targetColumn.closest('[data-operaciones-column="1"]')?.dataset.movimientosVersion || '');
+      const cards = [...targetColumn.querySelectorAll('[data-panel-operacion-card="1"]:not(.operacion-user-filter-hidden)')];
+      const cardIndex = cards.indexOf(card);
+      if (cardIndex > 0) formData.append('anterior_id', cards[cardIndex - 1].dataset.panelOperacionId);
+      if (cardIndex >= 0 && cardIndex < cards.length - 1) formData.append('siguiente_id', cards[cardIndex + 1].dataset.panelOperacionId);
+
+      boardMutationPending = true;
 
       return postForm(card.dataset.operacionMoveUrl, formData)
         .then(async (response) => {
           const data = await response.json().catch(() => ({}));
-          if (!response.ok || !(data.ok || data.status === 'ok')) throw new Error(data.message || data.error || `Error ${response.status}`);
+          if (!response.ok || !(data.ok || data.status === 'ok')) {
+            const error = new Error(data.message || data.error || `Error ${response.status}`);
+            error.status = response.status;
+            throw error;
+          }
           return data;
         })
         .then((data) => {
           invalidateColumnLoads();
           syncCardStateUI(card, data.estado, data.estado_label);
-          return true;
+          return reloadBoard().then(() => true);
         })
         .catch((error) => {
           console.error('No se pudo mover la operacion:', error);
@@ -368,10 +383,12 @@
           adjustColumnTotal(originColumn, 1);
           adjustColumnTotal(targetColumn, -1);
           syncCardStateUI(card, previousState, previousLabel);
+          if (error.status === 403 || error.status === 409) reloadBoard();
           return false;
         })
         .finally(() => {
           setCardPending(card, false);
+          boardMutationPending = false;
           syncColumnUI(originColumn, targetColumn);
         });
     }
@@ -982,32 +999,39 @@
     function submitColumnOrder() {
       if (!columnReorderUrl) return Promise.resolve();
       const formData = new FormData();
-      Array.from(root.querySelectorAll('[data-operaciones-column="1"]')).forEach((shell) => {
-        const columnId = getColumnId(shell);
-        if (columnId) formData.append('columnas[]', columnId);
-      });
+      formData.append('version', columnOrderVersion);
+      const visibles = Array.from(root.querySelectorAll('[data-operaciones-column="1"]'))
+        .map((shell) => getColumnId(shell)).filter(Boolean).map(String);
+      visibles.forEach((id) => formData.append('columnas[]', id));
       return postForm(columnReorderUrl, formData).then(async (response) => {
         const data = await response.json().catch(() => ({}));
         if (!response.ok || !data.ok) throw new Error(data.error || `Error ${response.status}`);
+        columnOrderVersion = data.version;
         return data;
       });
     }
 
     function initSortable() {
       if (typeof Sortable === 'undefined') return;
-      if (root.dataset.columnSortableReady !== '1') {
+      if (config.canReorderColumns && root.dataset.columnSortableReady !== '1') {
         root.dataset.columnSortableReady = '1';
         Sortable.create(root, {
           animation: 150,
           draggable: '[data-operaciones-column="1"]',
           ghostClass: 'panel-operacion-ghost',
           dragClass: 'panel-operacion-drag',
+          onStart: function () {
+            root.dataset.columnOrderBefore = [...root.querySelectorAll('[data-operaciones-column="1"]')].map((el) => el.dataset.columnaId).join(',');
+          },
           onEnd: function () {
             syncInlineCreateAccess();
+            const after = [...root.querySelectorAll('[data-operaciones-column="1"]')].map((el) => el.dataset.columnaId).join(',');
+            if (after === root.dataset.columnOrderBefore || boardMutationPending) return;
+            boardMutationPending = true;
             submitColumnOrder().catch((error) => {
               console.error('No se pudo reordenar las columnas:', error);
-              reloadBoard();
-            });
+              window.location.reload();
+            }).finally(() => { boardMutationPending = false; });
           }
         });
       }
@@ -1022,7 +1046,7 @@
           filter: '[data-operacion-select-checkbox="1"], [data-operacion-select-checkbox="1"] *',
           preventOnFilter: false,
           onMove: function (evt) {
-            return !isCardBusy(evt.dragged);
+            return !isCardBusy(evt.dragged) && !boardMutationPending;
           },
           onEnd: function (evt) {
             const card = evt.item;

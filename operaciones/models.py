@@ -1,5 +1,6 @@
 from django.conf import settings
-from django.db import models
+from django.db import models, transaction
+from django.db.models import Max
 from django.utils import timezone
 from django.core.files.storage import FileSystemStorage
 
@@ -16,6 +17,7 @@ class OperacionColumna(models.Model):
     nombre = models.CharField(max_length=120)
     codigo = models.CharField(max_length=60, unique=True)
     orden = models.PositiveIntegerField(default=0)
+    movimientos_version = models.PositiveBigIntegerField(default=0, db_default=0, editable=False)
     activa = models.BooleanField(default=True)
     visible_para_todos = models.BooleanField(default=True)
     usuarios_visibles = models.ManyToManyField(settings.AUTH_USER_MODEL, blank=True, related_name="columnas_operaciones_visibles")
@@ -36,6 +38,51 @@ class OperacionColumna(models.Model):
 
     def __str__(self):
         return self.nombre
+
+    def save(self, *args, **kwargs):
+        with transaction.atomic():
+            return super().save(*args, **kwargs)
+
+
+class _AuditoriaAppendOnlyQuerySet(models.QuerySet):
+    def update(self, **kwargs):
+        raise ValueError("La auditoría es inmutable.")
+
+    def delete(self):
+        raise ValueError("La auditoría no se elimina desde la aplicación.")
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        raise ValueError("La auditoría es inmutable.")
+
+
+class OperacionAuditoria(models.Model):
+    """Registro inmutable de cambios de Operaciones; no se expone en el admin."""
+
+    fecha = models.DateTimeField(default=timezone.now, editable=False, db_index=True)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True,
+                              on_delete=models.SET_NULL, editable=False)
+    entidad = models.CharField(max_length=20, editable=False)
+    entidad_id = models.PositiveBigIntegerField(editable=False)
+    tipo = models.CharField(max_length=40, editable=False)
+    anterior = models.JSONField(default=dict, editable=False)
+    nuevo = models.JSONField(default=dict, editable=False)
+    origen = models.CharField(max_length=30, default="automatico", editable=False)
+    solicitud_id = models.CharField(max_length=100, blank=True, editable=False)
+    ip = models.GenericIPAddressField(null=True, blank=True, editable=False)
+    objects = _AuditoriaAppendOnlyQuerySet.as_manager()
+
+    class Meta:
+        indexes = [models.Index(fields=["entidad", "entidad_id", "fecha"]),
+                   models.Index(fields=["solicitud_id"])]
+        default_permissions = ("view",)
+
+    def save(self, *args, **kwargs):
+        if self.pk:
+            raise ValueError("La auditoría es inmutable.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValueError("La auditoría no se elimina desde la aplicación.")
 
 
 class Operacion(models.Model):
@@ -146,7 +193,22 @@ class Operacion(models.Model):
                     update_fields.add("columna")
         if update_fields is not None:
             kwargs["update_fields"] = list(update_fields)
-        return super().save(*args, **kwargs)
+        with transaction.atomic():
+            # El mismo orden de bloqueo que usa mover_operacion evita que un alta
+            # inserte una posición mientras se renumera la columna.
+            if update_fields is None or {"estado", "columna", "posicion"} & update_fields:
+                anterior_columna_id = (
+                    type(self).objects.filter(pk=self.pk).values_list("columna_id", flat=True).first()
+                    if self.pk else None
+                )
+                ids = sorted({pk for pk in (anterior_columna_id, self.columna_id) if pk})
+                list(OperacionColumna.objects.select_for_update().filter(pk__in=ids).order_by("pk"))
+                if self._state.adding and self.posicion == 0 and self.columna_id:
+                    maximo = (type(self).objects.filter(columna_id=self.columna_id,
+                              eliminado_en__isnull=True).aggregate(Max("posicion"))["posicion__max"])
+                    if maximo is not None:
+                        self.posicion = maximo + 1
+            return super().save(*args, **kwargs)
 
     def __str__(self):
         return self.titulo
