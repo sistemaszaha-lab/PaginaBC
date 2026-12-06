@@ -6,7 +6,7 @@ from io import BytesIO
 from zoneinfo import ZoneInfo
 
 from django import forms
-from django.contrib.auth.decorators import login_required, permission_required
+from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db.models import Q
 from django.http import HttpResponse
@@ -16,10 +16,10 @@ from django.views.decorators.http import require_GET
 from openpyxl import Workbook
 
 from .models import OperacionAuditoria
+from .audit_access import requiere_auditoria_explicita
 
 
 MEXICO_CITY = ZoneInfo("America/Mexico_City")
-PERMISO = "operaciones.view_operacionauditoria"
 
 
 class FiltrosAuditoria(forms.Form):
@@ -77,7 +77,7 @@ def _texto_excel(valor):
 
 
 @login_required
-@permission_required(PERMISO, raise_exception=True)
+@requiere_auditoria_explicita
 @require_GET
 def lista_auditoria(request):
     form = FiltrosAuditoria(request.GET)
@@ -97,7 +97,7 @@ def lista_auditoria(request):
 
 
 @login_required
-@permission_required(PERMISO, raise_exception=True)
+@requiere_auditoria_explicita
 @require_GET
 def detalle_auditoria(request, pk):
     evento = get_object_or_404(OperacionAuditoria.objects.select_related("actor"), pk=pk)
@@ -110,7 +110,7 @@ def detalle_auditoria(request, pk):
 
 
 @login_required
-@permission_required(PERMISO, raise_exception=True)
+@requiere_auditoria_explicita
 @require_GET
 def exportar_auditoria(request):
     form = FiltrosAuditoria(request.GET)

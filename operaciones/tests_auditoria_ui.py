@@ -2,8 +2,10 @@ from datetime import datetime, timezone as dt_timezone
 from io import BytesIO
 
 from django.contrib.auth import get_user_model
-from django.contrib.auth.models import Permission
+from django.contrib.auth.models import Group, Permission
+from django.db import connection
 from django.test import TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from openpyxl import load_workbook
 
@@ -18,6 +20,11 @@ class AuditoriaUITests(TestCase):
         cls.lector = User.objects.create_user("auditor", password="clave-prueba")
         cls.lector.user_permissions.add(Permission.objects.get(codename="view_operacionauditoria"))
         cls.sin_permiso = User.objects.create_user("ejecutivo_prueba", password="clave-prueba")
+        cls.superusuario = User.objects.create_superuser("admin_prueba", password="clave-prueba")
+        cls.lector_grupo = User.objects.create_user("auditor_grupo", password="clave-prueba")
+        grupo = Group.objects.create(name="Lectores de auditoría de prueba")
+        grupo.permissions.add(Permission.objects.get(codename="view_operacionauditoria"))
+        cls.lector_grupo.groups.add(grupo)
         cls.otro = User.objects.create_user("otro", password="clave-prueba")
         cls.evento = OperacionAuditoria.objects.create(
             fecha=datetime(2026, 12, 5, 23, 30, tzinfo=dt_timezone.utc),
@@ -52,6 +59,33 @@ class AuditoriaUITests(TestCase):
             self.assertEqual(self.client.get(ruta).status_code, 200)
             self.assertEqual(self.client.post(ruta).status_code, 405)
         self.assertContains(self.client.get(rutas[0]), "Bitácora de auditoría")
+
+    def test_superusuario_sin_asignacion_explicita_no_accede_ni_ve_menu(self):
+        permiso = "operaciones.view_operacionauditoria"
+        self.assertTrue(self.superusuario.has_perm(permiso))  # Comportamiento normal de Django.
+        self.client.force_login(self.superusuario)
+        rutas = [reverse("operaciones:auditoria_lista"),
+                 reverse("operaciones:auditoria_detalle", args=[self.evento.pk]),
+                 reverse("operaciones:auditoria_detalle", args=[999999]),
+                 reverse("operaciones:auditoria_exportar")]
+        for ruta in rutas:
+            respuesta = self.client.get(ruta)
+            self.assertEqual(respuesta.status_code, 403)
+            self.assertNotIn(b"PENDIENTE", respuesta.content)
+        self.assertNotContains(self.client.get(reverse("operaciones:panel_operaciones")),
+                               "Bitácora de auditoría")
+
+    def test_superusuario_con_concesion_explicita_y_lector_por_grupo(self):
+        rutas = [reverse("operaciones:auditoria_lista"),
+                 reverse("operaciones:auditoria_detalle", args=[self.evento.pk]),
+                 reverse("operaciones:auditoria_exportar")]
+        self.superusuario.user_permissions.add(Permission.objects.get(codename="view_operacionauditoria"))
+        for usuario in (self.superusuario, self.lector_grupo):
+            self.client.force_login(usuario)
+            for ruta in rutas:
+                self.assertEqual(self.client.get(ruta).status_code, 200)
+            self.assertContains(self.client.get(reverse("operaciones:panel_operaciones")),
+                                "Bitácora de auditoría")
 
     def test_filtros_fecha_local_usuario_operacion_tipo_y_busqueda(self):
         self.client.force_login(self.lector)
@@ -112,3 +146,19 @@ class AuditoriaUITests(TestCase):
         self.assertEqual(len(primera.context["pagina"].object_list), 30)
         self.assertEqual(len(segunda.context["pagina"].object_list), 3)
         self.assertContains(self.client.get(ruta, {"usuario": str(self.otro.pk)}), "Rechazado")
+
+    def test_consultas_acotadas_con_muchos_eventos(self):
+        self.client.force_login(self.lector)
+        OperacionAuditoria.objects.bulk_create([
+            OperacionAuditoria(actor=self.lector, entidad="operacion", entidad_id=300 + i,
+                               tipo="actualizar", anterior={"posicion": i}, nuevo={"posicion": i + 1})
+            for i in range(120)
+        ])
+        with CaptureQueriesContext(connection) as lista:
+            respuesta = self.client.get(reverse("operaciones:auditoria_lista"))
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertLessEqual(len(lista), 20)
+        with CaptureQueriesContext(connection) as exportacion:
+            respuesta = self.client.get(reverse("operaciones:auditoria_exportar"))
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertLessEqual(len(exportacion), 10)
