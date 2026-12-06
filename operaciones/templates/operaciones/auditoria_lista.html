@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% load static tz %}
+{% block title %}Bitácora de auditoría | Zaha OPS{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'operaciones/css/auditoria.css' %}">{% endblock %}
+{% block content %}
+<section class="audit-page">
+  <header class="audit-heading">
+    <div><p class="audit-eyebrow">OPERACIONES · CONSULTA</p><h1>Bitácora de auditoría</h1>
+      <p class="text-muted mb-0">Historial de movimientos y cambios registrados. Horario de Ciudad de México.</p></div>
+    <a class="btn btn-outline-dark" href="{% url 'operaciones:auditoria_exportar' %}{% if request.GET %}?{{ request.GET.urlencode }}{% endif %}">Exportar a Excel</a>
+  </header>
+
+  <form method="get" class="audit-filters" aria-label="Filtros de auditoría">
+    <div class="audit-field audit-search"><label for="id_buscar">Buscar</label>
+      <input id="id_buscar" name="buscar" type="search" class="form-control" maxlength="100" value="{{ form.buscar.value|default_if_none:'' }}" placeholder="Usuario, acción, ID o solicitud"></div>
+    <div class="audit-field"><label for="id_usuario">Usuario</label><select id="id_usuario" name="usuario" class="form-select">
+      <option value="">Todos</option>{% for usuario in usuarios %}<option value="{{ usuario.actor_id }}" {% if form.usuario.value == usuario.actor_id|stringformat:'s' %}selected{% endif %}>{{ usuario.actor__username }}</option>{% endfor %}</select></div>
+    <div class="audit-field"><label for="id_desde">Desde</label>{{ form.desde }}</div>
+    <div class="audit-field"><label for="id_hasta">Hasta</label>{{ form.hasta }}</div>
+    <div class="audit-field"><label for="id_operacion">ID de operación</label>
+      <input id="id_operacion" name="operacion" type="number" min="1" class="form-control" value="{{ form.operacion.value|default_if_none:'' }}"></div>
+    <div class="audit-field"><label for="id_tipo">Tipo de modificación</label><select id="id_tipo" name="tipo" class="form-select">
+      <option value="">Todos</option>{% for tipo in tipos %}<option value="{{ tipo }}" {% if form.tipo.value == tipo %}selected{% endif %}>{{ tipo }}</option>{% endfor %}</select></div>
+    <div class="audit-filter-actions"><button class="btn btn-dark" type="submit">Aplicar filtros</button><a class="btn btn-outline-secondary" href="{% url 'operaciones:auditoria_lista' %}">Limpiar</a></div>
+    {% if form.errors %}<div class="alert alert-danger audit-errors" role="alert">Revisa los filtros: {{ form.errors }}</div>{% endif %}
+  </form>
+
+  <div class="audit-table-card">
+    <div class="audit-table-top"><strong>{{ pagina.paginator.count }} evento{{ pagina.paginator.count|pluralize }}</strong><span>Solo lectura</span></div>
+    <div class="table-responsive"><table class="table audit-table mb-0">
+      <thead><tr><th>Fecha y hora</th><th>Usuario</th><th>Acción</th><th>Operación / columna</th><th>Anterior</th><th>Nuevo</th><th>Origen</th><th>Resultado</th><th><span class="visually-hidden">Detalle</span></th></tr></thead>
+      <tbody>{% timezone "America/Mexico_City" %}{% for evento in pagina %}
+        <tr><td class="audit-date">{{ evento.fecha|date:"d/m/Y H:i:s" }}</td>
+          <td>{% if evento.actor %}{{ evento.actor.get_full_name|default:evento.actor.username }}{% else %}Sistema / usuario eliminado{% endif %}</td>
+          <td><span class="audit-action">{{ evento.tipo }}</span></td>
+          <td>{{ evento.entidad|capfirst }} #{{ evento.entidad_id }}</td>
+          <td class="audit-json-preview" title="{{ evento.anterior }}">{{ evento.anterior|truncatechars:70 }}</td>
+          <td class="audit-json-preview" title="{{ evento.nuevo }}">{{ evento.nuevo|truncatechars:70 }}</td>
+          <td>{{ evento.origen }}</td>
+          <td><span class="audit-result {% if evento.resultado_consulta == 'Rechazado' %}audit-result--rejected{% endif %}">{{ evento.resultado_consulta }}</span></td>
+          <td><a href="{% url 'operaciones:auditoria_detalle' evento.pk %}" class="btn btn-sm btn-outline-dark" aria-label="Ver detalle del evento {{ evento.pk }}">Detalle</a></td></tr>
+      {% empty %}<tr><td colspan="9" class="audit-empty">No hay eventos que coincidan con los filtros.</td></tr>{% endfor %}{% endtimezone %}</tbody>
+    </table></div>
+  </div>
+  {% if pagina.paginator.num_pages > 1 %}<nav class="audit-pagination" aria-label="Páginas de auditoría">
+    {% if pagina.has_previous %}<a class="btn btn-outline-secondary btn-sm" href="?{% if parametros %}{{ parametros }}&amp;{% endif %}pagina={{ pagina.previous_page_number }}">Anterior</a>{% endif %}
+    <span>Página {{ pagina.number }} de {{ pagina.paginator.num_pages }}</span>
+    {% if pagina.has_next %}<a class="btn btn-outline-secondary btn-sm" href="?{% if parametros %}{{ parametros }}&amp;{% endif %}pagina={{ pagina.next_page_number }}">Siguiente</a>{% endif %}
+  </nav>{% endif %}
+</section>
+{% endblock %}

@@ -45,6 +45,10 @@
             <a href="{% url 'operaciones:panel_operaciones' %}"
                 class="sidebar-link {% if current == 'panel_operaciones' or current == 'crear_operacion' %}is-active{% endif %}">Operaciones</a>
             {% endif %}
+            {% if perms.operaciones.view_operacionauditoria %}
+            <a href="{% url 'operaciones:auditoria_lista' %}"
+                class="sidebar-link {% if current == 'auditoria_lista' or current == 'auditoria_detalle' %}is-active{% endif %}">Bitácora de auditoría</a>
+            {% endif %}
             <a href="{% url 'cuenta_gastos:panel_cuenta_gastos' %}"
                 class="sidebar-link {% if current == 'panel_cuenta_gastos' or current == 'crear_cuenta_gastos' %}is-active{% endif %}">Cuenta
                 de Gastos</a>

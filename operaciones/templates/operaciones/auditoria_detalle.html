@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% load static tz %}
+{% block title %}Evento {{ evento.pk }} | Bitácora de auditoría{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'operaciones/css/auditoria.css' %}">{% endblock %}
+{% block content %}
+<section class="audit-page">
+  <a href="{% url 'operaciones:auditoria_lista' %}" class="audit-back">← Volver a la bitácora</a>
+  <header class="audit-heading"><div><p class="audit-eyebrow">EVENTO #{{ evento.pk }}</p><h1>Detalle de auditoría</h1>
+    <p class="text-muted mb-0">Registro de solo lectura · Ciudad de México</p></div></header>
+  <div class="audit-detail-card"><dl class="audit-facts">
+    <div><dt>Fecha y hora</dt><dd>{% timezone "America/Mexico_City" %}{{ evento.fecha|date:"d/m/Y H:i:s" }}{% endtimezone %}</dd></div>
+    <div><dt>Usuario</dt><dd>{% if evento.actor %}{{ evento.actor.get_full_name|default:evento.actor.username }}{% else %}Sistema / usuario eliminado{% endif %}</dd></div>
+    <div><dt>Acción</dt><dd>{{ evento.tipo }}</dd></div>
+    <div><dt>Operación / columna afectada</dt><dd>{{ evento.entidad|capfirst }} #{{ evento.entidad_id }}</dd></div>
+    <div><dt>Origen</dt><dd>{{ evento.origen }}</dd></div>
+    <div><dt>Resultado</dt><dd>{{ resultado }}</dd></div>
+    <div><dt>ID de solicitud</dt><dd>{{ evento.solicitud_id|default:"—" }}</dd></div>
+    <div><dt>IP</dt><dd>{{ evento.ip|default:"—" }}</dd></div>
+  </dl></div>
+  <div class="audit-values"><div class="audit-detail-card"><h2>Valores anteriores</h2><pre>{{ anterior_json }}</pre></div>
+    <div class="audit-detail-card"><h2>Valores nuevos</h2><pre>{{ nuevo_json }}</pre></div></div>
+</section>
+{% endblock %}

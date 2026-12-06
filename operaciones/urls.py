@@ -1,10 +1,14 @@
 from django.urls import path
 
 from . import views
+from . import audit_views
 
 app_name = "operaciones"
 
 urlpatterns = [
+    path("auditoria/", audit_views.lista_auditoria, name="auditoria_lista"),
+    path("auditoria/exportar/", audit_views.exportar_auditoria, name="auditoria_exportar"),
+    path("auditoria/<int:pk>/", audit_views.detalle_auditoria, name="auditoria_detalle"),
     path("", views.panel_operaciones, name="panel_operaciones"),
     path("tablero/", views.tablero_partial, name="tablero_partial"),
     path(
