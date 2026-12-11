@@ -60,6 +60,68 @@ class ReferenciaFacturaYMonedaTests(TestCase):
         self.assertNotContains(response, "MXN — Ingresos:")
         self.assertNotContains(response, "USD — Ingresos:")
         self.assertContains(response, "toLocaleString('en-US'")
+
+
+class MovimientosConsultoriaCeroTests(TestCase):
+    def setUp(self):
+        self.usuario = User.objects.create_superuser(username="consultoria-admin", password="pass")
+        self.client.force_login(self.usuario)
+        self.consultoria = Referencia.objects.create(referencia="BC264", consecutivo=264, servicio="servicios_consultoria")
+        self.otra = Referencia.objects.create(referencia="BC261", consecutivo=261, servicio="importacion")
+
+    def test_registro_y_totales_consultoria(self):
+        url = reverse("agregar_movimientos_referencia", args=[self.consultoria.pk])
+        for numero, (ingreso, gasto) in enumerate((("10", "0"), ("0", "20"), ("0", "0"), ("30", "40")), 1):
+            with self.subTest(ingreso=ingreso, gasto=gasto):
+                respuesta = self.client.post(url, {"ingreso": ingreso, "gasto": gasto,
+                                                  "ingreso_moneda": "MXN", "gasto_moneda": "MXN"})
+                self.assertEqual(respuesta.status_code, 200)
+                self.assertEqual(MovimientoReferencia.objects.filter(referencia=self.consultoria).count(), 2 * numero)
+        self.assertEqual(respuesta.json()["totales"]["MXN"], {"ingresos": "40.00", "gastos": "60.00"})
+
+    def test_edicion_cero_y_negativos(self):
+        url = reverse("agregar_movimientos_referencia", args=[self.consultoria.pk])
+        movimiento = MovimientoReferencia.objects.create(referencia=self.consultoria, tipo=MovimientoReferencia.INGRESO,
+                                                           monto=10, moneda="MXN", registrado_por=self.usuario)
+        self.assertEqual(self.client.post(url, {"movimiento_id": movimiento.pk, "monto": "0"}).status_code, 200)
+        movimiento.refresh_from_db()
+        self.assertEqual(movimiento.monto, 0)
+        for datos in ({"ingreso": "-1", "ingreso_moneda": "MXN"},
+                      {"movimiento_id": movimiento.pk, "monto": "-1"}):
+            respuesta = self.client.post(url, datos)
+            self.assertEqual(respuesta.status_code, 400)
+            self.assertEqual(respuesta.json()["error"], "Los montos deben ser mayores o iguales a cero")
+
+    def test_otros_servicios_conservan_restriccion(self):
+        url = reverse("agregar_movimientos_referencia", args=[self.otra.pk])
+        for campo in ("ingreso", "gasto"):
+            respuesta = self.client.post(url, {campo: "0", f"{campo}_moneda": "MXN"})
+            self.assertEqual(respuesta.status_code, 400)
+            self.assertEqual(respuesta.json()["error"], "Los montos deben ser mayores que cero.")
+        movimiento = MovimientoReferencia.objects.create(referencia=self.otra, tipo=MovimientoReferencia.GASTO,
+                                                           monto=10, moneda="MXN", registrado_por=self.usuario)
+        respuesta = self.client.post(url, {"movimiento_id": movimiento.pk, "monto": "0"})
+        self.assertEqual(respuesta.status_code, 400)
+        self.assertEqual(respuesta.json()["error"], "El importe no es válido.")
+
+    def test_codigo_historico_actual_y_servicio_inconsistente(self):
+        casos = (
+            ("BC274", "", True),
+            ("BC264001", "", True),
+            ("BC261004", "", False),
+            ("BC284", "importacion", False),
+            ("BC261001", "servicios_consultoria", True),
+            ("REF-4", "", False),
+        )
+        for numero, (codigo, servicio, permitido) in enumerate(casos, 1000):
+            with self.subTest(codigo=codigo, servicio=servicio):
+                referencia = Referencia.objects.create(
+                    referencia=codigo, consecutivo=numero, servicio=servicio,
+                )
+                self.assertEqual(referencia.es_consultoria, permitido)
+                respuesta = self.client.post(reverse("agregar_movimientos_referencia", args=[referencia.pk]),
+                                            {"ingreso": "0", "ingreso_moneda": "MXN"})
+                self.assertEqual(respuesta.status_code, 200 if permitido else 400)
 from .services import actualizar_estados_cotizaciones
 from .views import _importar_referencias_desde_filas
 

@@ -1,3 +1,5 @@
+import re
+
 from django.conf import settings
 from django.db import IntegrityError, models, transaction
 from django.contrib.auth.models import User
@@ -84,7 +86,6 @@ class Solicitud(models.Model):
     @property
     def esta_eliminada(self):
         return self.eliminado_en is not None
-
 
     # ===============================
     # ESTADO ACTIVO
@@ -319,6 +320,12 @@ class Referencia(models.Model):
             str(self.servicio).replace("_", " ").strip(),
         )
 
+    @property
+    def es_consultoria(self):
+        if self.servicio:
+            return self.servicio == "servicios_consultoria"
+        return bool(re.fullmatch(r"BC\d{2}4(?:\d{3,})?", self.referencia or ""))
+
     def __str__(self):
         return self.referencia
 
@@ -376,8 +383,10 @@ class MovimientoReferencia(models.Model):
 
     def clean(self):
         from django.core.exceptions import ValidationError
-        if self.monto is None or self.monto <= 0:
-            raise ValidationError({"monto": "El monto debe ser mayor que cero."})
+        es_consultoria = self.referencia.es_consultoria
+        if self.monto is None or self.monto < 0 or (self.monto == 0 and not es_consultoria):
+            mensaje = "Los montos deben ser mayores o iguales a cero" if es_consultoria and self.monto is not None and self.monto < 0 else "El monto debe ser mayor que cero."
+            raise ValidationError({"monto": mensaje})
 
 
 class ArchivoPurgaPendiente(models.Model):

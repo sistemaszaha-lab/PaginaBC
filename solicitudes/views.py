@@ -1617,6 +1617,7 @@ def lista_referencias(request):
 @login_required
 def agregar_movimientos_referencia(request, pk):
     referencia = get_object_or_404(_referencias_activas(), pk=pk)
+    es_consultoria = referencia.es_consultoria
     if not (request.user.is_superuser or getattr(request.user, "rol", "") == "ejecutivo"):
         raise PermissionDenied("No tienes permisos para registrar movimientos.")
     movimientos = referencia.movimientos.select_related("registrado_por").all()
@@ -1634,7 +1635,9 @@ def agregar_movimientos_referencia(request, pk):
         try:
             movimiento = referencia.movimientos.get(pk=movimiento_id)
             monto = Decimal(request.POST.get("monto", ""))
-            if monto <= 0:
+            if es_consultoria and monto < 0:
+                return JsonResponse({"ok": False, "error": "Los montos deben ser mayores o iguales a cero"}, status=400)
+            if monto < 0 or (monto == 0 and not es_consultoria):
                 raise ValidationError("El monto debe ser mayor que cero.")
         except (MovimientoReferencia.DoesNotExist, ValueError, ArithmeticError, ValidationError):
             return JsonResponse({"ok": False, "error": "El importe no es válido."}, status=400)
@@ -1655,8 +1658,9 @@ def agregar_movimientos_referencia(request, pk):
                 monto = Decimal(valor)
             except Exception:
                 return JsonResponse({"ok": False, "error": f"{campo.title()} inválido."}, status=400)
-            if monto <= 0:
-                return JsonResponse({"ok": False, "error": "Los montos deben ser mayores que cero."}, status=400)
+            if monto < 0 or (monto == 0 and not es_consultoria):
+                mensaje = "Los montos deben ser mayores o iguales a cero" if es_consultoria else "Los montos deben ser mayores que cero."
+                return JsonResponse({"ok": False, "error": mensaje}, status=400)
             moneda = request.POST.get(f"{campo}_moneda", "").upper()
             if moneda not in dict(MovimientoReferencia.MONEDA_CHOICES):
                 return JsonResponse({"ok": False, "error": "Selecciona MXN o USD para cada movimiento."}, status=400)
