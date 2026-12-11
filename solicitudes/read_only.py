@@ -4,7 +4,7 @@ from .permissions import es_solo_lectura
 
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
-SAFE_POST_PATHS = {"/login/", "/logout/"}
+SAFE_POST_PATHS = {"/login/", "/logout/", "/operaciones/auditoria/verificar-acceso/"}
 
 
 class SoloLecturaWriteProtectionMiddleware:
@@ -12,7 +12,7 @@ class SoloLecturaWriteProtectionMiddleware:
 
     Phase 2 deliberately protects only authenticated read-only users. GET,
     HEAD and OPTIONS remain available for navigation and consultation. The
-    only POST exceptions are the authentication endpoints; all business POST,
+    only POST exceptions are authentication and audit access verification; all business POST,
     PUT, PATCH and DELETE requests are writes and are rejected here.
     """
 

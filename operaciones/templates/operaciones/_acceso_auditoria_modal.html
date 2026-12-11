@@ -1,0 +1,17 @@
+<dialog id="auditAccessDialog" class="audit-access-dialog" aria-labelledby="auditAccessTitle">
+    <form id="auditAccessForm" action="{% url 'operaciones:auditoria_verificar_acceso' %}" method="post" autocomplete="off">
+        {% csrf_token %}
+        <h2 id="auditAccessTitle">Acceso restringido</h2>
+        <p>Introduce tu código de seguridad para consultar la bitácora.</p>
+        <label for="auditAccessCode">Código de seguridad</label>
+        <div class="audit-code-field">
+            <input id="auditAccessCode" name="codigo" type="password" class="form-control" maxlength="128" autocomplete="off" required>
+            <button id="auditCodeVisibility" type="button" class="btn btn-outline-secondary" aria-label="Mostrar código" aria-pressed="false">Mostrar</button>
+        </div>
+        <div id="auditAccessError" class="audit-access-error" role="alert" aria-live="polite"></div>
+        <div class="audit-access-buttons">
+            <button type="button" id="auditAccessCancel" class="btn btn-outline-secondary">Cancelar</button>
+            <button type="submit" class="btn btn-primary">Acceder</button>
+        </div>
+    </form>
+</dialog>

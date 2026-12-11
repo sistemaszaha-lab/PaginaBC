@@ -1,15 +1,17 @@
 from datetime import datetime, timezone as dt_timezone
 from io import BytesIO
+import secrets
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group, Permission
+from django.contrib.auth.hashers import make_password
 from django.db import connection
 from django.test import TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from openpyxl import load_workbook
 
-from .models import OperacionAuditoria
+from .models import AuditoriaCredencial, OperacionAuditoria
 
 
 @override_settings(SECURE_SSL_REDIRECT=False)
@@ -26,6 +28,9 @@ class AuditoriaUITests(TestCase):
         grupo.permissions.add(Permission.objects.get(codename="view_operacionauditoria"))
         cls.lector_grupo.groups.add(grupo)
         cls.otro = User.objects.create_user("otro", password="clave-prueba")
+        cls.codigo = secrets.token_urlsafe(24)
+        for usuario in (cls.lector, cls.lector_grupo, cls.superusuario):
+            AuditoriaCredencial.objects.create(usuario=usuario, codigo_hash=make_password(cls.codigo))
         cls.evento = OperacionAuditoria.objects.create(
             fecha=datetime(2026, 12, 5, 23, 30, tzinfo=dt_timezone.utc),
             actor=cls.lector, entidad="operacion", entidad_id=42, tipo="mover",
@@ -43,6 +48,10 @@ class AuditoriaUITests(TestCase):
             anterior={"orden": 1}, nuevo={"orden": 2}, origen="automatico",
         )
 
+    def _desbloquear(self):
+        respuesta = self.client.post(reverse("operaciones:auditoria_verificar_acceso"), {"codigo": self.codigo})
+        self.assertEqual(respuesta.status_code, 200)
+
     def test_permisos_en_lista_detalle_exportacion_y_menu(self):
         rutas = [reverse("operaciones:auditoria_lista"),
                  reverse("operaciones:auditoria_detalle", args=[self.evento.pk]),
@@ -55,6 +64,9 @@ class AuditoriaUITests(TestCase):
         panel = self.client.get(reverse("operaciones:panel_operaciones"))
         self.assertNotContains(panel, "Bitácora de auditoría")
         self.client.force_login(self.lector)
+        for ruta in rutas:
+            self.assertEqual(self.client.get(ruta).status_code, 403)
+        self._desbloquear()
         for ruta in rutas:
             self.assertEqual(self.client.get(ruta).status_code, 200)
             self.assertEqual(self.client.post(ruta).status_code, 405)
@@ -82,6 +94,7 @@ class AuditoriaUITests(TestCase):
         self.superusuario.user_permissions.add(Permission.objects.get(codename="view_operacionauditoria"))
         for usuario in (self.superusuario, self.lector_grupo):
             self.client.force_login(usuario)
+            self._desbloquear()
             for ruta in rutas:
                 self.assertEqual(self.client.get(ruta).status_code, 200)
             self.assertContains(self.client.get(reverse("operaciones:panel_operaciones")),
@@ -89,6 +102,7 @@ class AuditoriaUITests(TestCase):
 
     def test_filtros_fecha_local_usuario_operacion_tipo_y_busqueda(self):
         self.client.force_login(self.lector)
+        self._desbloquear()
         ruta = reverse("operaciones:auditoria_lista")
         filtros = {"usuario": str(self.lector.pk), "desde": "2026-12-05", "hasta": "2026-12-05",
                    "operacion": "42", "tipo": "mover", "buscar": "req-42"}
@@ -103,6 +117,7 @@ class AuditoriaUITests(TestCase):
 
     def test_detalle_escapa_html_y_consultas_no_escriben(self):
         self.client.force_login(self.lector)
+        self._desbloquear()
         evento = OperacionAuditoria.objects.create(
             actor=self.lector, entidad="operacion", entidad_id=44, tipo="actualizar",
             anterior={"texto": "<script>alert(1)</script>"}, nuevo={}, origen="manual",
@@ -117,6 +132,7 @@ class AuditoriaUITests(TestCase):
 
     def test_exportacion_respeta_filtros_y_neutraliza_formulas(self):
         self.client.force_login(self.lector)
+        self._desbloquear()
         evento = OperacionAuditoria.objects.create(
             actor=self.lector, entidad="operacion", entidad_id=99, tipo="actualizar",
             anterior={}, nuevo={"formula": "=1+1"}, origen="manual", solicitud_id="=HYPERLINK(1)",
@@ -136,6 +152,7 @@ class AuditoriaUITests(TestCase):
 
     def test_paginacion_y_resultado_rechazado(self):
         self.client.force_login(self.lector)
+        self._desbloquear()
         OperacionAuditoria.objects.bulk_create([
             OperacionAuditoria(entidad="operacion", entidad_id=100 + i, tipo="actualizar")
             for i in range(30)
@@ -149,6 +166,7 @@ class AuditoriaUITests(TestCase):
 
     def test_consultas_acotadas_con_muchos_eventos(self):
         self.client.force_login(self.lector)
+        self._desbloquear()
         OperacionAuditoria.objects.bulk_create([
             OperacionAuditoria(actor=self.lector, entidad="operacion", entidad_id=300 + i,
                                tipo="actualizar", anterior={"posicion": i}, nuevo={"posicion": i + 1})

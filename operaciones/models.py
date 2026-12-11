@@ -85,6 +85,40 @@ class OperacionAuditoria(models.Model):
         raise ValueError("La auditoría no se elimina desde la aplicación.")
 
 
+class AuditoriaCredencial(models.Model):
+    usuario = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="credencial_auditoria")
+    codigo_hash = models.CharField(max_length=255, editable=False)
+    version = models.PositiveIntegerField(default=1, editable=False)
+    activa = models.BooleanField(default=True, editable=False)
+    creada_en = models.DateTimeField(default=timezone.now, editable=False)
+    renovada_en = models.DateTimeField(default=timezone.now, editable=False)
+
+    class Meta:
+        default_permissions = ()
+        permissions = [("manage_auditoriacredencial", "Puede administrar códigos de auditoría")]
+
+    def __str__(self):
+        return f"Credencial de auditoría: {self.usuario}"
+
+
+class AuditoriaAccesoIntento(models.Model):
+    class Resultado(models.TextChoices):
+        EXITOSO = "exitoso", "Exitoso"
+        FALLIDO = "fallido", "Fallido"
+        BLOQUEADO = "bloqueado", "Bloqueado"
+        DENEGADO = "denegado", "Sin permiso"
+
+    usuario = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="intentos_auditoria")
+    fecha = models.DateTimeField(default=timezone.now, db_index=True, editable=False)
+    resultado = models.CharField(max_length=12, choices=Resultado.choices, editable=False)
+    ip = models.GenericIPAddressField(null=True, blank=True, editable=False)
+
+    class Meta:
+        default_permissions = ()
+        ordering = ("-fecha", "-pk")
+        indexes = [models.Index(fields=["usuario", "resultado", "fecha"])]
+
+
 class Operacion(models.Model):
     class Estado(models.TextChoices):
         PENDIENTE = "PENDIENTE", "Pendientes"

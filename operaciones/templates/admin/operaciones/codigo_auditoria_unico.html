@@ -1,0 +1,7 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<h1>{{ titulo }}</h1>
+<p>Entrega este código por un canal privado. Solo se mostrará en esta página.</p>
+<p><code id="codigo-auditoria">{{ codigo }}</code></p>
+<p><a href="{% url 'auditoria_admin:operaciones_auditoriacredencial_changelist' %}">Volver a credenciales</a></p>
+{% endblock %}

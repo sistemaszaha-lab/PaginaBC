@@ -1,0 +1,22 @@
+.audit-header-actions { display: flex; align-items: center; gap: .5rem; margin-left: auto; }
+.audit-access-trigger { width: 34px; height: 32px; display: inline-flex; align-items: center; justify-content: center; padding: 0; flex: 0 0 auto; }
+.audit-access-trigger:focus-visible, .audit-access-dialog button:focus-visible, .audit-access-dialog input:focus-visible { outline: 2px solid #007f85; outline-offset: 2px; }
+.audit-access-dialog { width: min(420px, calc(100vw - 32px)); max-width: none; padding: 1.5rem; border: 1px solid var(--bs-border-color); border-radius: 14px; background: var(--bs-body-bg); color: var(--bs-body-color); box-shadow: 0 18px 50px rgba(0, 0, 0, .24); }
+.audit-access-dialog::backdrop { background: rgba(8, 24, 31, .62); }
+.audit-access-dialog h2 { font-size: 1.3rem; font-weight: 700; margin: 0 0 .6rem; }
+.audit-access-dialog p { color: var(--bs-secondary-color); font-size: .92rem; margin-bottom: 1.3rem; }
+.audit-access-dialog label { font-weight: 600; margin-bottom: .4rem; }
+.audit-code-field { display: flex; gap: .5rem; }
+.audit-code-field input { min-width: 0; }
+.audit-access-error { min-height: 1.5rem; color: var(--bs-danger); font-size: .88rem; margin-top: .5rem; }
+.audit-access-buttons { display: flex; justify-content: flex-end; gap: .5rem; margin-top: .8rem; }
+@media (max-width: 768px) {
+  body .sidebar { left: -100%; width: min(82vw, 320px); }
+  body.sidebar-open .sidebar { left: 0; }
+  body .header, body .content { margin-left: 0; width: 100%; min-width: 0; }
+  body .header { align-items: center; }
+  .header-left { min-width: 0; flex: 1 1 auto; }
+  .header-left > div { min-width: 0; overflow-wrap: anywhere; }
+  .audit-header-actions { margin-left: auto; flex: 0 0 auto; }
+  .audit-access-dialog { padding: 1.2rem; }
+}

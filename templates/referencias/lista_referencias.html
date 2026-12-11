@@ -98,11 +98,13 @@
         const button = e.target.closest('.js-movimientos-referencia'); if (!button) return;
         e.preventDefault();
         const modal = document.getElementById('movimientosReferenciaModal');
+        const esConsultoria = button.dataset.servicio ? button.dataset.servicio === 'servicios_consultoria' : /^BC\d{2}4(?:\d{3,})?$/.test(button.dataset.referencia);
         const form = document.getElementById('mov-form'), resumen = document.getElementById('mov-resumen'), historial = document.getElementById('mov-historial'), error = document.getElementById('mov-error'), csrf = form.querySelector('input[name="csrfmiddlewaretoken"]');
+        form.dataset.esConsultoria = esConsultoria ? '1' : '0';
         document.getElementById('mov-ref').textContent = button.dataset.referencia; form.dataset.url = button.dataset.movimientosUrl;
         const money = v => '$' + Number(v || 0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
         const normalizeMoney = value => value.replace(/[$,\s]/g,'');
-        const formatInput = input => { const raw=normalizeMoney(input.value); if (!raw || raw === '0') { input.value='$0.0'; return; } const n=Number(raw); input.value=Number.isFinite(n) ? money(n) : '$0.0'; };
+        const formatInput = input => { const raw=normalizeMoney(input.value); if (!raw && form.dataset.esConsultoria === '1') return; if (!raw || raw === '0') { input.value='$0.0'; return; } const n=Number(raw); input.value=Number.isFinite(n) ? money(n) : '$0.0'; };
         form.querySelectorAll('input[name="ingreso"], input[name="gasto"]').forEach(input => { input.addEventListener('focus', () => { if (input.value === '$0.0') input.select(); }); input.addEventListener('blur', () => formatInput(input)); });
         function render(data) {
             lastData = data;
@@ -127,7 +129,7 @@
         historial.addEventListener('click', function (ev) {
             const button = ev.target.closest('.js-movimiento-monto'); if (!button || button.dataset.editing) return;
             button.dataset.editing = '1'; const original = button.dataset.monto; const input = document.createElement('input');
-            input.type = 'number'; input.step = '0.01'; input.min = '0.01'; input.value = original; input.className = 'form-control form-control-sm'; button.replaceWith(input); input.focus(); input.select();
+            input.type = 'number'; input.step = '0.01'; input.min = form.dataset.esConsultoria === '1' ? '0' : '0.01'; input.value = original; input.className = 'form-control form-control-sm'; button.replaceWith(input); input.focus(); input.select();
             let saving = false;
             input.addEventListener('keydown', function (event) {
                 if (event.key === 'Escape') { event.preventDefault(); render({ ...lastData, movimientos: lastData.movimientos }); }
@@ -149,7 +151,7 @@
         function updateUtility(data) { const utility = document.querySelector(`[data-utilidad-referencia="${form.dataset.url.match(/referencias\/(\d+)\//)?.[1] || ''}"]`); if (utility && data.totales) utility.innerHTML = ['MXN','USD'].map(currency => `<div>Utilidad ${currency}: ${money(Number(data.totales[currency].ingresos)-Number(data.totales[currency].gastos))} ${currency}</div>`).join(''); }
         modal.hidden=false; modal.setAttribute('aria-hidden','false');
         fetch(form.dataset.url, {headers:{'Accept':'application/json'}}).then(r=>r.ok ? r.json() : Promise.reject()).then(render).catch(()=>{ resumen.textContent='No se pudieron cargar los movimientos.'; });
-        form.onsubmit = function (ev) { ev.preventDefault(); error.textContent=''; const submit=form.querySelector('button[type="submit"]'); submit.disabled=true; const ingreso=form.elements.ingreso, gasto=form.elements.gasto; const rawIngreso=normalizeMoney(ingreso.value), rawGasto=normalizeMoney(gasto.value); const payload=new FormData(form); payload.set('ingreso', rawIngreso === '0' ? '' : rawIngreso); payload.set('gasto', rawGasto === '0' ? '' : rawGasto); fetch(form.dataset.url,{method:'POST',body:payload,headers:{'X-CSRFToken':csrf ? csrf.value : ''}}).then(r=>r.json()).then(data=>{if(!data.ok){error.textContent=data.error;return;} render(data); updateUtility(data); ingreso.value='$0.0'; gasto.value='$0.0';}).catch(()=>error.textContent='No se pudo guardar el movimiento.').finally(()=>submit.disabled=false); };
+        form.onsubmit = function (ev) { ev.preventDefault(); error.textContent=''; const submit=form.querySelector('button[type="submit"]'); submit.disabled=true; const ingreso=form.elements.ingreso, gasto=form.elements.gasto; const rawIngreso=normalizeMoney(ingreso.value), rawGasto=normalizeMoney(gasto.value); const payload=new FormData(form); payload.set('ingreso', !esConsultoria && rawIngreso === '0' ? '' : rawIngreso); payload.set('gasto', !esConsultoria && rawGasto === '0' ? '' : rawGasto); fetch(form.dataset.url,{method:'POST',body:payload,headers:{'X-CSRFToken':csrf ? csrf.value : ''}}).then(r=>r.json()).then(data=>{if(!data.ok){error.textContent=data.error;return;} render(data); updateUtility(data); ingreso.value='$0.0'; gasto.value='$0.0';}).catch(()=>error.textContent='No se pudo guardar el movimiento.').finally(()=>submit.disabled=false); };
         document.querySelector('[data-movimientos-close]').onclick = () => { modal.hidden=true; modal.setAttribute('aria-hidden','true'); };
         if (document.body.dataset.facturaHandlers !== '1') { document.body.dataset.facturaHandlers='1'; document.addEventListener('click', function (event) {
             const add=event.target.closest('.js-agregar-factura');

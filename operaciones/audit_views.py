@@ -10,13 +10,20 @@ from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db.models import Q
 from django.http import HttpResponse
+from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, render
+from django.urls import reverse
 from django.utils import timezone
-from django.views.decorators.http import require_GET
+from django.views.decorators.cache import never_cache
+from django.views.decorators.csrf import csrf_protect
+from django.views.decorators.debug import sensitive_post_parameters
+from django.views.decorators.http import require_GET, require_POST
 from openpyxl import Workbook
 
 from .models import OperacionAuditoria
-from .audit_access import requiere_auditoria_explicita
+from .audit_access import puede_ver_auditoria, requiere_auditoria_desbloqueada
+from .audit_codes import registrar_intento, verificar_codigo
+from .models import AuditoriaAccesoIntento
 
 
 MEXICO_CITY = ZoneInfo("America/Mexico_City")
@@ -77,7 +84,8 @@ def _texto_excel(valor):
 
 
 @login_required
-@requiere_auditoria_explicita
+@never_cache
+@requiere_auditoria_desbloqueada
 @require_GET
 def lista_auditoria(request):
     form = FiltrosAuditoria(request.GET)
@@ -97,7 +105,8 @@ def lista_auditoria(request):
 
 
 @login_required
-@requiere_auditoria_explicita
+@never_cache
+@requiere_auditoria_desbloqueada
 @require_GET
 def detalle_auditoria(request, pk):
     evento = get_object_or_404(OperacionAuditoria.objects.select_related("actor"), pk=pk)
@@ -110,7 +119,8 @@ def detalle_auditoria(request, pk):
 
 
 @login_required
-@requiere_auditoria_explicita
+@never_cache
+@requiere_auditoria_desbloqueada
 @require_GET
 def exportar_auditoria(request):
     form = FiltrosAuditoria(request.GET)
@@ -137,3 +147,18 @@ def exportar_auditoria(request):
     )
     respuesta["Content-Disposition"] = 'attachment; filename="bitacora_operaciones.xlsx"'
     return respuesta
+
+
+@login_required
+@never_cache
+@sensitive_post_parameters("codigo")
+@csrf_protect
+@require_POST
+def verificar_acceso_auditoria(request):
+    if not puede_ver_auditoria(request.user):
+        registrar_intento(request, AuditoriaAccesoIntento.Resultado.DENEGADO)
+        return JsonResponse({"ok": False, "error": "Acceso no autorizado."}, status=403)
+    correcto, mensaje, estado = verificar_codigo(request, request.POST.get("codigo", ""))
+    if not correcto:
+        return JsonResponse({"ok": False, "error": mensaje}, status=estado)
+    return JsonResponse({"ok": True, "url": reverse("operaciones:auditoria_lista")})

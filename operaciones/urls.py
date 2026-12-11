@@ -6,6 +6,7 @@ from . import audit_views
 app_name = "operaciones"
 
 urlpatterns = [
+    path("auditoria/verificar-acceso/", audit_views.verificar_acceso_auditoria, name="auditoria_verificar_acceso"),
     path("auditoria/", audit_views.lista_auditoria, name="auditoria_lista"),
     path("auditoria/exportar/", audit_views.exportar_auditoria, name="auditoria_exportar"),
     path("auditoria/<int:pk>/", audit_views.detalle_auditoria, name="auditoria_detalle"),

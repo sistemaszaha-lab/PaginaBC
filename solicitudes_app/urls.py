@@ -4,9 +4,11 @@ from django.contrib.auth import views as auth_views
 from django.contrib.staticfiles.urls import staticfiles_urlpatterns
 from django.urls import include, path, re_path
 from django.views.static import serve
+from operaciones.admin import auditoria_admin
 from . import trash_views
 
 urlpatterns = [
+    path("auditoria-admin/", auditoria_admin.urls),
     path(
         "login/",
         auth_views.LoginView.as_view(
