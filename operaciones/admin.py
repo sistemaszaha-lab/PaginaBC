@@ -52,6 +52,8 @@ def _respuesta_codigo_unico(request, codigo):
 
 
 class _AdminAuditoriaRestringido:
+    change_list_template = "admin/operaciones/auditoria_change_list.html"
+
     def has_module_permission(self, request):
         return _puede_administrar_auditoria(request.user)
 

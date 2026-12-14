@@ -6,7 +6,9 @@ asignación real al usuario o a uno de sus grupos.
 
 from functools import wraps
 
+from django.contrib.auth.models import Permission
 from django.core.exceptions import PermissionDenied
+from django.db.models import Q
 from django.http import HttpResponseForbidden
 from django.utils import timezone
 from django.utils.cache import add_never_cache_headers
@@ -27,10 +29,9 @@ def puede_ver_auditoria(user):
         "content_type__app_label": "operaciones",
         "content_type__model": "operacionauditoria",
     }
-    autorizado = (user.user_permissions.filter(**permiso).exists() or
-                  user.groups.filter(permissions__codename=permiso["codename"],
-                                     permissions__content_type__app_label="operaciones",
-                                     permissions__content_type__model="operacionauditoria").exists())
+    autorizado = Permission.objects.filter(**permiso).filter(
+        Q(user__pk=user.pk) | Q(group__user__pk=user.pk)
+    ).exists()
     user._acceso_auditoria_explicito = autorizado
     return autorizado
 

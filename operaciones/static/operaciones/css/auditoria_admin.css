@@ -1,0 +1,36 @@
+@media (max-width: 767px) {
+  .audit-admin-scroll-hint {
+    display: block;
+    margin: 0 0 0.5rem;
+    color: var(--body-quiet-color);
+  }
+}
+
+@media (min-width: 768px) {
+  .audit-admin-scroll-hint {
+    display: none;
+  }
+}
+
+#changelist .results {
+  overflow-x: auto;
+  scrollbar-width: auto;
+  scrollbar-color: var(--body-quiet-color) var(--body-bg);
+}
+
+#changelist .results:focus-visible {
+  outline: 2px solid var(--link-fg);
+  outline-offset: 2px;
+}
+
+#changelist .results::-webkit-scrollbar {
+  height: 10px;
+}
+
+#changelist .results::-webkit-scrollbar-thumb {
+  background: var(--body-quiet-color);
+}
+
+#changelist .results::-webkit-scrollbar-track {
+  background: var(--body-bg);
+}

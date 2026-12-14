@@ -1387,7 +1387,8 @@ class UsuariosPaginationFase9BTests(TestCase):
         self.assertEqual(response_25.status_code, 200)
         self.assertEqual(response_250.status_code, 200)
         self.assertEqual(len(queries_25), len(queries_250))
-        self.assertEqual(len(queries_250), 4)
+        # El encabezado comprueba el permiso explícito de auditoría una vez por solicitud.
+        self.assertEqual(len(queries_250), 5)
         profile_queries = [
             query["sql"]
             for query in queries_250
