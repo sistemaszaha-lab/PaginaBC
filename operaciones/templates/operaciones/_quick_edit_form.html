@@ -6,6 +6,7 @@
     data-operacion-quick-edit-form="1"
   >
     {% csrf_token %}
+    <input type="hidden" name="edicion_version" value="{{ edicion_version }}">
     {% if not solo_fechas %}<input type="hidden" name="asignados_present" value="1">{% endif %}
     <div class="operaciones-quick-edit-form__header">
       <strong>Edicion rapida</strong>

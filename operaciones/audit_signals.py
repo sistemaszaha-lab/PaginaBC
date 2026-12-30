@@ -9,7 +9,12 @@ from .models import Operacion, OperacionColumna
 def estado_operacion(obj):
     return {"estado": obj.estado, "columna_id": obj.columna_id,
             "posicion": obj.posicion, "creado_por_id": obj.creado_por_id,
-            "eliminado_en": obj.eliminado_en.isoformat() if obj.eliminado_en else None}
+            "eliminado_en": obj.eliminado_en.isoformat() if obj.eliminado_en else None,
+            "titulo": obj.titulo, "cliente_id": obj.cliente_id,
+            "prioridad": obj.prioridad,
+            "fecha_vencimiento": str(obj.fecha_vencimiento) if obj.fecha_vencimiento else None,
+            "etd": str(obj.etd) if obj.etd else None,
+            "eta": str(obj.eta) if obj.eta else None}
 
 
 def estado_columna(obj):
@@ -34,8 +39,11 @@ def auditar_guardado(sender, instance, created, **kwargs):
     nuevo = estado_operacion(instance) if sender is Operacion else estado_columna(instance)
     anterior = getattr(instance, "_audit_anterior", None)
     if created or anterior != nuevo:
+        cambiados = {campo for campo in nuevo if (anterior or {}).get(campo) != nuevo[campo]}
         registrar("operacion" if sender is Operacion else "columna", instance.pk,
-                 "crear" if created else getattr(instance, "_audit_tipo", "actualizar"), anterior, nuevo)
+                 "crear" if created else getattr(instance, "_audit_tipo", "actualizar"),
+                 {campo: anterior[campo] for campo in cambiados} if anterior else {},
+                 {campo: nuevo[campo] for campo in cambiados})
     if sender is Operacion and getattr(instance, "_audit_tipo", "") not in {"mover", "desplazamiento"}:
         antes_columna = (anterior or {}).get("columna_id")
         if created or (anterior and any(anterior.get(k) != nuevo.get(k) for k in ("estado", "columna_id", "posicion", "eliminado_en"))):

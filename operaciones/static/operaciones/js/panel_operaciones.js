@@ -342,10 +342,7 @@
       if (card.parentElement !== targetColumn) {
         targetColumn.appendChild(card);
       }
-      syncCardStateUI(card, targetState, getStateLabel(card, targetState));
       setCardPending(card, true);
-      adjustColumnTotal(originColumn, -1);
-      adjustColumnTotal(targetColumn, 1);
 
       const formData = new FormData();
       formData.append('estado', targetState);
@@ -355,10 +352,12 @@
       formData.append('origen_columna_id', originColumn.dataset.columnaId || '');
       formData.append('origen_version', originColumn.closest('[data-operaciones-column="1"]')?.dataset.movimientosVersion || '');
       formData.append('destino_version', targetColumn.closest('[data-operaciones-column="1"]')?.dataset.movimientosVersion || '');
-      const cards = [...targetColumn.querySelectorAll('[data-panel-operacion-card="1"]:not(.operacion-user-filter-hidden)')];
-      const cardIndex = cards.indexOf(card);
-      if (cardIndex > 0) formData.append('anterior_id', cards[cardIndex - 1].dataset.panelOperacionId);
-      if (cardIndex >= 0 && cardIndex < cards.length - 1) formData.append('siguiente_id', cards[cardIndex + 1].dataset.panelOperacionId);
+      if (!['COORDINAR_PICKUP', 'TRANSITO_INTERNACIONAL'].includes(targetState)) {
+        const cards = [...targetColumn.querySelectorAll('[data-panel-operacion-card="1"]:not(.operacion-user-filter-hidden)')];
+        const cardIndex = cards.indexOf(card);
+        if (cardIndex > 0) formData.append('anterior_id', cards[cardIndex - 1].dataset.panelOperacionId);
+        if (cardIndex >= 0 && cardIndex < cards.length - 1) formData.append('siguiente_id', cards[cardIndex + 1].dataset.panelOperacionId);
+      }
 
       boardMutationPending = true;
 
@@ -374,16 +373,22 @@
         })
         .then((data) => {
           invalidateColumnLoads();
-          syncCardStateUI(card, data.estado, data.estado_label);
-          return reloadBoard().then(() => true);
+          return reloadBoard().then(() => true).catch((error) => {
+            showInlineNotification('Movimiento guardado, pero no se pudo actualizar el tablero. Recarga la página.', 'warning');
+            console.error('No se pudo actualizar el tablero:', error);
+            return true;
+          });
         })
         .catch((error) => {
           console.error('No se pudo mover la operacion:', error);
           restoreCardPosition(card, originColumn, originIndex);
-          adjustColumnTotal(originColumn, 1);
-          adjustColumnTotal(targetColumn, -1);
           syncCardStateUI(card, previousState, previousLabel);
-          if (error.status === 403 || error.status === 409) reloadBoard();
+          showInlineNotification(error.status === 409
+            ? 'Movimiento no guardado: el tablero cambió. Revisa la posición actual antes de intentar de nuevo.'
+            : error.status === 403
+              ? 'Movimiento no guardado: no tienes permiso para esa columna.'
+              : 'No se pudo confirmar el movimiento. Recarga el tablero antes de continuar.', 'danger');
+          reloadBoard().catch(() => showInlineNotification('No se pudo recargar el tablero. Recarga la página.', 'danger'));
           return false;
         })
         .finally(() => {
@@ -885,13 +890,20 @@
       postForm(form.getAttribute('action'), new FormData(form), form)
         .then(async (response) => {
           const data = await response.json().catch(() => ({}));
+          if (response.status === 409) {
+            showInlineNotification(data.message || 'La tarjeta cambió. Recarga antes de editar.', 'danger');
+            await reloadBoard();
+            return {conflict: true};
+          }
           if (!response.ok || !data.ok) return data;
           return data;
         })
         .then((data) => {
+          if (data.conflict) return;
           if (data.ok && replaceCardFromHtml(card, data.html)) {
             quickEditOriginalHtml.delete(card);
             quickEditingCardIds.delete(card.dataset.panelOperacionId);
+            reloadBoard().catch(() => showInlineNotification('Cambios guardados, pero no se pudo actualizar el orden. Recarga la página.', 'warning'));
             return;
           }
 
@@ -1046,6 +1058,7 @@
           filter: '[data-operacion-select-checkbox="1"], [data-operacion-select-checkbox="1"] *',
           preventOnFilter: false,
           onMove: function (evt) {
+            if (evt.from === evt.to && ['COORDINAR_PICKUP', 'TRANSITO_INTERNACIONAL'].includes(evt.to?.dataset.estado)) return false;
             return !isCardBusy(evt.dragged) && !boardMutationPending;
           },
           onEnd: function (evt) {
@@ -2033,11 +2046,16 @@
             return { success: false, html: await response.text() };
           })
           .then((data) => {
+            if (data.error && !data.html) {
+              renderDetailError(data.error);
+              return;
+            }
             if (data.success) {
               const card = getCardElement(detailState.id || getDetailCardIdFromAction(detailForm.action));
               const nextCard = replaceCardFromHtml(card, data.card_html);
               if (!nextCard) throw new Error('No se pudo actualizar la tarjeta.');
               if (data.detail_html) renderDetailHtml(data.detail_html);
+              reloadBoard().catch(() => showInlineNotification('Cambios guardados, pero no se pudo actualizar el orden. Recarga la página.', 'warning'));
             } else if (data.html) {
               renderDetailHtml(data.html);
             }

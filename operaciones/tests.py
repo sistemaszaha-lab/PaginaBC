@@ -947,7 +947,7 @@ class OperacionesGarantiaConcurrencyTests(TransactionTestCase):
             except Exception as exc:  # pragma: no cover - solo diagnostico de hilos
                 errores.append(exc)
             finally:
-                close_old_connections()
+                connection.close()
 
         hilos = [threading.Thread(target=ejecutar) for _ in range(2)]
         for hilo in hilos:

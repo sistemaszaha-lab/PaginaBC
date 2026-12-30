@@ -3,7 +3,7 @@ from datetime import date
 from threading import Barrier
 
 from django.contrib.auth import get_user_model
-from django.db import close_old_connections
+from django.db import close_old_connections, connection
 from django.test import Client, TestCase, TransactionTestCase
 from django.urls import reverse
 from django.utils import timezone
@@ -257,7 +257,7 @@ class CuentaGastosFleteConcurrencyTests(TransactionTestCase):
                 )
                 return cuenta.pk, creada
             finally:
-                close_old_connections()
+                connection.close()
 
         with ThreadPoolExecutor(max_workers=2) as executor:
             resultados = list(executor.map(lambda _index: ejecutar(), range(2)))

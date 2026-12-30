@@ -234,7 +234,7 @@ class AuditoriaIntentosConcurrentesTests(TransactionTestCase):
                 solicitud = SimpleNamespace(user=usuario_local, META={"REMOTE_ADDR": "127.0.0.1"}, session=SessionStore())
                 return verificar_codigo(solicitud, secrets.token_urlsafe(24))[2]
             finally:
-                close_old_connections()
+                connection.close()
 
         with ThreadPoolExecutor(max_workers=6) as executor:
             estados = list(executor.map(intento, range(6)))

@@ -48,6 +48,7 @@
       <form id="operacion-edit-form" method="post" enctype="multipart/form-data"
         action="{% url 'operaciones:editar_operacion' operacion.id %}" data-operacion-modal-form="1">
         {% csrf_token %}
+        <input type="hidden" name="edicion_version" value="{{ edicion_version }}">
         <input type="hidden" name="asignados_present" value="1">
         {% if form.non_field_errors %}
         <div class="alert alert-danger py-2" role="alert">{{ form.non_field_errors|join:", " }}</div>

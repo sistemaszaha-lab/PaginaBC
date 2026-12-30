@@ -7,6 +7,7 @@ from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
+from django.core import signing
 from django.db.models import Count, F, Prefetch, Q, Window
 from django.db import IntegrityError, connection, transaction
 from django.db.models.functions import RowNumber
@@ -213,9 +214,7 @@ def _ordenar_items_columna(codigo, items):
         key=lambda operacion: (
             getattr(operacion, date_field) is None,
             getattr(operacion, date_field) or date.max,
-            operacion.posicion,
-            -operacion.fecha_creacion.timestamp(),
-            -operacion.id,
+            operacion.id,
         ),
     )
 
@@ -504,6 +503,7 @@ def _contexto_modal_operacion(operacion, form=None, archivos_form=None, enlace_f
     opciones = list(_opciones_queryset(operacion))
     return {
         "operacion": operacion,
+        "edicion_version": _edicion_version(operacion),
         "form": form or OperacionEditarForm(instance=operacion),
         "archivos_form": archivos_form or OperacionArchivoUploadForm(),
         "archivos": archivos,
@@ -774,6 +774,7 @@ def _render_quick_edit_form(request, operacion, form=None, *, solo_fechas=False)
             "operacion": operacion,
             "form": form or OperacionQuickEditForm(instance=operacion),
             "solo_fechas": solo_fechas,
+            "edicion_version": _edicion_version(operacion),
         },
         request=request,
     )
@@ -784,6 +785,38 @@ def _preservar_campos_no_enviados(form, post_data, *field_names):
         present_marker = f"{field_name}_present"
         if present_marker not in post_data and field_name not in post_data:
             form.fields.pop(field_name, None)
+
+
+def _edicion_version(operacion):
+    """Firma el estado editable para detectar formularios abiertos antes de otra edición."""
+    datos = [operacion.estado, operacion.columna_id, operacion.titulo,
+             operacion.cliente_id, operacion.prioridad,
+             str(operacion.fecha_vencimiento), str(operacion.eta),
+             list(operacion.asignados.order_by("pk").values_list("pk", flat=True)),
+             list(operacion.etiquetas.order_by("pk").values_list("pk", flat=True)),
+             list(operacion.opciones.order_by("pk").values_list("pk", flat=True))]
+    digest = hashlib.sha256(json.dumps(datos, ensure_ascii=False).encode()).hexdigest()
+    return signing.dumps([operacion.pk, digest], salt="operaciones-edicion")
+
+
+def _edicion_obsoleta(operacion, token):
+    if not token:
+        return False  # Compatibilidad con clientes antiguos que aún no envían versión.
+    try:
+        return signing.loads(token, salt="operaciones-edicion") != signing.loads(
+            _edicion_version(operacion), salt="operaciones-edicion")
+    except signing.BadSignature:
+        return True
+
+
+def _guardar_form_operacion(form):
+    """Evita que un formulario parcial reescriba estado, posición u otros campos ajenos."""
+    obj = form.save(commit=False)
+    campos = set(form.fields) & {"titulo", "cliente", "prioridad", "fecha_vencimiento", "eta"}
+    if campos:
+        obj.save(update_fields=campos)
+    form.save_m2m()
+    return obj
 
 
 @login_required
@@ -1089,7 +1122,7 @@ def editar_operacion_rapida(request, operacion_id):
 
     post_data = request.POST.copy()
     if puede_editar_fechas:
-        campos_permitidos = {"csrfmiddlewaretoken", "fecha_vencimiento", "eta"}
+        campos_permitidos = {"csrfmiddlewaretoken", "edicion_version", "fecha_vencimiento", "eta"}
         campos_no_permitidos = set(post_data) - campos_permitidos
         if campos_no_permitidos:
             return _json_error(
@@ -1119,7 +1152,11 @@ def editar_operacion_rapida(request, operacion_id):
         )
 
     with transaction.atomic():
-        operacion = form.save()
+        vigente = Operacion.objects.select_for_update().get(pk=operacion_id)
+        if _edicion_obsoleta(vigente, request.POST.get("edicion_version")):
+            rechazo(request, "operacion", operacion_id, "conflicto_editar")
+            return _json_error("CONFLICT", message="La tarjeta cambió; recarga antes de editar.", status=409)
+        operacion = _guardar_form_operacion(form)
     return JsonResponse(
         {
             "ok": True,
@@ -1161,9 +1198,11 @@ def detalle_operacion_modal(request, operacion_id):
         )
         if form.is_valid():
             with transaction.atomic():
-                obj = form.save(commit=False)
-                obj.save()
-                form.save_m2m()
+                vigente = Operacion.objects.select_for_update().get(pk=operacion_id)
+                if _edicion_obsoleta(vigente, request.POST.get("edicion_version")):
+                    rechazo(request, "operacion", operacion_id, "conflicto_editar")
+                    return JsonResponse({"success": False, "error": "La tarjeta cambió; recarga antes de editar."}, status=409)
+                _guardar_form_operacion(form)
 
             if _es_ajax(request):
                 return JsonResponse({
@@ -1178,6 +1217,8 @@ def detalle_operacion_modal(request, operacion_id):
     contexto = _contexto_modal_operacion(operacion, form=form)
     if _es_ajax(request):
         html = render_to_string("operaciones/_detalle_modal_content.html", contexto, request=request)
+        if request.method == "POST":
+            return JsonResponse({"success": False, "html": html}, status=400)
         return JsonResponse({"html": html})
     return render(request, "operaciones/_detalle_modal_content.html", contexto)
 
@@ -1204,9 +1245,11 @@ def editar_operacion(request, operacion_id):
 
     if form.is_valid():
         with transaction.atomic():
-            obj = form.save(commit=False)
-            obj.save()
-            form.save_m2m()
+            vigente = Operacion.objects.select_for_update().get(pk=operacion_id)
+            if _edicion_obsoleta(vigente, request.POST.get("edicion_version")):
+                rechazo(request, "operacion", operacion_id, "conflicto_editar")
+                return JsonResponse({"success": False, "error": "La tarjeta cambió; recarga antes de editar."}, status=409)
+            _guardar_form_operacion(form)
 
         operacion.refresh_from_db()
 
@@ -2145,6 +2188,12 @@ def mover_operacion(request, operacion_id):
         return JsonResponse({"ok": False, "error": "Vecino inválido."}, status=400)
     if operacion_id in (anterior_id, siguiente_id) or (anterior_id and anterior_id == siguiente_id):
         return JsonResponse({"ok": False, "error": "Vecinos inválidos."}, status=400)
+    # El orden de estas columnas lo determina la fecha, no la posición.
+    # Los vecinos visibles (y filtrados) no representan el orden posicional global.
+    if destino.codigo in SPECIAL_COLUMN_DATE_ORDERING:
+        if operacion.columna_id == destino.pk:
+            return JsonResponse({"ok": False, "error": "Esta columna se ordena por fecha; edita ETD o ETA."}, status=409)
+        anterior_id = siguiente_id = None
     if (not anterior_id and not siguiente_id and not request.POST.get("origen_version")
             and operacion.columna_id == destino.pk):
         return JsonResponse({"ok": True, "status": "ok", "id": operacion_id,
